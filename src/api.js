@@ -170,7 +170,7 @@ function recalcBill(billId) {
   let total = 0;
   for (const line of lines) {
     subtotal += line.marked_price * line.qty;
-    discountTotal += line.discount_amount * line.qty;
+    if (line.kind === 'sale') discountTotal += line.discount_amount * line.qty;
     total += line.selling_price * line.qty;
   }
   db.prepare('UPDATE bills SET subtotal = ?, discount_total = ?, total = ?, updated_at = ? WHERE id = ?').run(
@@ -754,9 +754,9 @@ export async function handleApi(req, res, url, body, user) {
       db.prepare('UPDATE bill_lines SET qty = ? WHERE id = ?').run(qty, line.id);
     }
 
+    // Any user can edit the price of this bill. The marked price never changes.
     if (body.selling_price !== undefined && body.selling_price !== null && body.selling_price !== '') {
-      checkApproval(body.approval, 'custom_selling_price', user);
-      const selling = parseMoney(body.selling_price);
+      const selling = Math.max(0, parseMoney(body.selling_price));
       if (selling < 0) fail(400, 'Selling price cannot be negative.');
       const pct = line.marked_price > 0 ? Math.round(((line.marked_price - selling) / line.marked_price) * 10000) / 100 : 0;
       db.prepare('UPDATE bill_lines SET selling_price = ?, discount_pct = ?, discount_amount = ? WHERE id = ?').run(
@@ -840,8 +840,9 @@ export async function handleApi(req, res, url, body, user) {
     const loyalty = voucher ? null : db.prepare('SELECT * FROM loyalty_credits WHERE upper(code) = ?').get(code);
     if (!voucher && !loyalty) fail(404, 'No voucher or credit with that code.');
 
-    const already = db.prepare("SELECT COUNT(*) AS c FROM bill_lines WHERE bill_id = ? AND description LIKE ?").get(bill.id, '%' + code + '%');
-    if (Number(already.c) > 0) fail(400, 'That code is already on this bill.');
+    // Vouchers and credits cannot stack: one code per bill.
+    const creditsOnBill = db.prepare("SELECT COUNT(*) AS c FROM bill_lines WHERE bill_id = ? AND kind = 'credit'").get(bill.id);
+    if (Number(creditsOnBill.c) > 0) fail(400, 'This bill already has a voucher or credit. Only one is allowed.');
 
     const current = db
       .prepare("SELECT COALESCE(SUM(selling_price * qty),0) AS t FROM bill_lines WHERE bill_id = ? AND kind = 'sale'")
@@ -996,7 +997,22 @@ export async function handleApi(req, res, url, body, user) {
        VALUES (?,?,?,?,?,?,?,?,?)`
     ).run(id, 'return', 'open', original.id, user.id, 0, deviceId(), nowIso(), nowIso());
     audit(user, 'return_opened', 'bill', id, { original: original.number });
-    return { bill: billWithLines(id), original: billWithLines(original.id) };
+    const originalBill = billWithLines(original.id);
+    // Tell the screen which pieces already came back on an earlier return.
+    for (const line of originalBill.lines) {
+      line.returned_qty = line.sku_id
+        ? Number(
+            db
+              .prepare(
+                `SELECT COALESCE(SUM(l.qty),0) AS q FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+                  WHERE b.kind = 'return' AND b.original_bill_id = ? AND b.status = 'closed'
+                    AND l.kind = 'return' AND l.sku_id = ?`
+              )
+              .get(original.id, line.sku_id).q
+          )
+        : 0;
+    }
+    return { bill: billWithLines(id), original: originalBill };
   }
 
   // add a returned piece at the price paid

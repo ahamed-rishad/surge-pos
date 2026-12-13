@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Shop Suite</title>
+    <title>Surge Point of Sales</title>
     <link rel="stylesheet" href="/style.css" />
     <style id="page-style"></style>
   </head>
@@ -33,6 +33,7 @@
         <div class="rail-foot">
           <button id="profile-btn" class="rail-btn"><span class="ico">◯</span><span class="lbl">My profile</span></button>
           <button id="logout" class="rail-btn"><span class="ico">⏻</span><span class="lbl">Log out</span></button>
+          <div class="rail-version">v0.3</div>
         </div>
       </aside>
 
@@ -41,40 +42,71 @@
         <section class="view" id="view-pos">
           <div class="view-head">
             <div>
-              <h1>Sell</h1>
+              <h1>Surge Point of Sales</h1>
               <p class="muted small" id="pos-sub">Scan an item to start a bill.</p>
             </div>
             <span class="pill" id="pos-device"></span>
           </div>
 
-          <div class="panel">
-            <div class="scan-row">
-              <input id="scan" class="scan" placeholder="Scan a barcode or type a SKU code, then press Enter" />
-              <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
-              <button id="scan-add" class="primary">Add</button>
-            </div>
+          <div class="tabs" id="pos-tabs">
+            <button class="tab active" data-tab="sell">Sell</button>
+            <button class="tab" data-tab="returns">Returns</button>
+            <button class="tab" data-tab="exchanges">Exchanges</button>
+            <button class="tab" data-tab="held">Held bills<span class="tab-count" id="held-count"></span></button>
+          </div>
 
-            <div class="bill-head">
-              <div class="bill-title">
-                <strong id="bill-label">New bill</strong>
-                <span class="muted small" id="bill-kind"></span>
+          <div class="tab-panel" id="tab-sell">
+            <div class="panel">
+              <div class="scan-row">
+                <div class="scan-wrap">
+                  <input id="scan" class="scan" autocomplete="off" placeholder="Scan a barcode, or type a name or SKU code to search" />
+                  <div id="scan-results" class="scan-results hidden"></div>
+                </div>
+                <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
+                <button id="scan-add" class="primary">Add</button>
               </div>
-              <div class="bill-actions">
-                <label class="inline">Discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
-                <button id="bill-hold" class="ghost">Hold</button>
-                <button id="bill-clear" class="ghost danger-text">Discard</button>
-              </div>
-            </div>
 
-            <div class="table-wrap">
-              <table class="lines">
-                <thead>
-                  <tr><th>Item</th><th class="num">Marked</th><th class="num">Disc %</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr>
-                </thead>
-                <tbody id="bill-lines"></tbody>
-              </table>
+              <div class="bill-head">
+                <div class="bill-title">
+                  <strong id="bill-label">New bill</strong>
+                  <span class="muted small" id="bill-kind"></span>
+                </div>
+                <div class="bill-actions">
+                  <label class="inline">Bill discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
+                  <button id="bill-hold" class="ghost">Hold</button>
+                  <button id="bill-clear" class="ghost danger-text">Discard</button>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="lines">
+                  <thead>
+                    <tr><th>Item</th><th class="num">Marked</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr>
+                  </thead>
+                  <tbody id="bill-lines"></tbody>
+                </table>
+              </div>
+              <p id="sell-msg" class="msg"></p>
             </div>
-            <p id="sell-msg" class="msg"></p>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-returns">
+            <div class="panel" id="return-panel"></div>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-exchanges">
+            <div class="panel" id="exchange-panel"></div>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-held">
+            <div class="panel">
+              <div class="row between">
+                <h2>Held bills</h2>
+                <button id="held-refresh" class="ghost">Refresh</button>
+              </div>
+              <p class="muted small">Pick a bill to load its items back into Sell.</p>
+              <div id="held-list" class="held-list"></div>
+            </div>
           </div>
         </section>
 
@@ -280,6 +312,25 @@
         <button class="ghost" type="submit">Change PIN</button>
       </form>
       <p id="password-msg" class="msg"></p>
+    </dialog>
+
+    <dialog id="ask-dialog" class="dialog">
+      <h2 id="ask-title">Confirm</h2>
+      <div id="ask-body"></div>
+      <p id="ask-msg" class="msg error"></p>
+      <div class="row dialog-actions">
+        <button id="ask-cancel" class="ghost" type="button">Cancel</button>
+        <button id="ask-ok" class="primary" type="button">OK</button>
+      </div>
+    </dialog>
+
+    <dialog id="result-dialog" class="dialog">
+      <h2 id="result-title">Done</h2>
+      <div id="result-body"></div>
+      <div class="row dialog-actions">
+        <button id="result-print" class="ghost" type="button">Print receipt</button>
+        <button id="result-close" class="primary" type="button">Done</button>
+      </div>
     </dialog>
 
     <div id="toast" class="toast hidden"></div>

@@ -9,6 +9,10 @@ const state = {
   types: [],
   bill: null,
   original: null,
+  posTab: 'sell',
+  returnBill: null,
+  exchangeBill: null,
+  exchangeOriginal: null,
   users: [],
   stockRows: [],
   selectedStock: null,
@@ -197,11 +201,9 @@ function showView(key) {
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + key));
   $('#detail').innerHTML = '';
   if (key === 'pos') {
-    renderPosDetail();
-    renderBill();
-    refreshHeld();
     $('#pos-device').textContent = 'Device ' + (state.settings.device_code || 'A');
-    $('#scan')?.focus();
+    showPosTab(state.posTab || 'sell');
+    refreshHeld();
   }
   if (key === 'inventory') {
     renderInventoryDetail();
@@ -301,163 +303,821 @@ $('#password-form')?.addEventListener('submit', async (e) => {
 
 /* -------------------------------- POS ------------------------------------ */
 
-function posDetailHtml() {
-  return `
-    <div class="panel detail-panel">
-      <h3>Totals</h3>
-      <div class="totals">
-        <div><span class="muted">Marked total</span><strong id="t-sub">0.00</strong></div>
-        <div><span class="muted">Discount</span><strong id="t-disc">0.00</strong></div>
-        <div class="grand"><span>Payable</span><strong id="t-total">0.00</strong></div>
-      </div>
-      <div class="pay-row">
-        <select id="pay-method"><option value="cash">Cash</option><option value="card">Card</option></select>
-        <input id="pay-received" type="text" placeholder="Cash received (optional)" />
-        <button id="pay-close" class="primary">Close bill &amp; print</button>
-      </div>
-    </div>
-    <div class="panel detail-panel">
-      <h3>Held bills</h3>
-      <div id="held-list" class="held-list"></div>
-    </div>
-    <div class="panel detail-panel">
-      <h3>Return or exchange</h3>
-      <p class="muted small">Scan the receipt barcode or type the bill number.</p>
-      <div class="row"><input id="return-bill" placeholder="Bill number" /><button id="return-start" class="ghost">Start</button></div>
-      <p class="muted small" id="return-note"></p>
-    </div>
-    <div class="panel detail-panel">
-      <h3>Voucher or loyalty credit</h3>
-      <div class="row"><input id="redeem-code" placeholder="Code" /><button id="redeem-btn" class="ghost">Redeem</button></div>
-    </div>`;
+function currentPosBill() {
+  return state.posTab === 'exchanges' ? state.exchangeBill : state.bill;
 }
 
-function renderPosDetail() {
-  $('#detail').innerHTML = posDetailHtml();
-  $('#pay-close')?.addEventListener('click', closeBill);
-  $('#return-start')?.addEventListener('click', startReturn);
-  $('#redeem-btn')?.addEventListener('click', redeemCode);
+function moneyToCents(text) {
+  const num = Number(String(text || '').replace(/[^0-9.]/g, ''));
+  return Number.isFinite(num) ? Math.round(num * 100) : 0;
+}
+
+function moneyInput(cents) {
+  return (Number(cents || 0) / 100).toFixed(2);
+}
+
+// A small popup that replaces window.prompt and window.confirm.
+function openAsk({ title, html = '', okText = 'OK', cancelText = 'Cancel', validate = null }) {
+  return new Promise((resolve) => {
+    const dlg = $('#ask-dialog');
+    $('#ask-title').textContent = title;
+    $('#ask-body').innerHTML = html;
+    $('#ask-ok').textContent = okText;
+    $('#ask-cancel').textContent = cancelText;
+    $('#ask-msg').textContent = '';
+    const read = () => {
+      const out = {};
+      $$('#ask-body [data-field]').forEach((el) => {
+        out[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value;
+      });
+      return out;
+    };
+    const finish = (value) => {
+      $('#ask-ok').removeEventListener('click', onOk);
+      $('#ask-cancel').removeEventListener('click', onCancel);
+      dlg.removeEventListener('cancel', onEsc);
+      if (dlg.open) dlg.close();
+      resolve(value);
+    };
+    const onOk = () => {
+      const values = read();
+      const bad = validate ? validate(values) : '';
+      if (bad) {
+        $('#ask-msg').textContent = bad;
+        return;
+      }
+      finish(values);
+    };
+    const onCancel = () => finish(null);
+    const onEsc = (e) => {
+      e.preventDefault();
+      finish(null);
+    };
+    $('#ask-ok').addEventListener('click', onOk);
+    $('#ask-cancel').addEventListener('click', onCancel);
+    dlg.addEventListener('cancel', onEsc);
+    dlg.showModal();
+    setTimeout(() => $('#ask-body input, #ask-body textarea, #ask-body select')?.focus(), 30);
+  });
+}
+
+function showResult({ title, html, printUrl = '' }) {
+  const dlg = $('#result-dialog');
+  $('#result-title').textContent = title;
+  $('#result-body').innerHTML = html || '';
+  const printBtn = $('#result-print');
+  printBtn.classList.toggle('hidden', !printUrl);
+  printBtn.onclick = () => {
+    if (printUrl) window.open(printUrl, '_blank', 'width=380,height=680');
+  };
+  $('#result-close').onclick = () => dlg.close();
+  dlg.showModal();
+}
+
+/* ------------------------------ bill lines -------------------------------- */
+
+function linesTableHtml(bill) {
+  if (!bill || !(bill.lines || []).length) return '<tr><td colspan="6" class="muted">No items yet.</td></tr>';
+  return bill.lines
+    .map(
+      (l) => `<tr class="${l.kind !== 'sale' ? 'credit-row' : ''}">
+        <td>${esc(l.description)}</td>
+        <td class="num">${l.marked_price ? plain(l.marked_price) : '—'}</td>
+        <td class="num">${
+          l.kind === 'sale'
+            ? `<input class="line-price" data-id="${l.id}" inputmode="decimal" value="${moneyInput(l.selling_price)}" />`
+            : plain(l.selling_price)
+        }</td>
+        <td class="num"><input class="line-qty" data-id="${l.id}" type="number" min="1" value="${l.qty}" /></td>
+        <td class="num">${plain(l.selling_price * l.qty)}</td>
+        <td class="num row-actions"><button class="ghost danger-text line-del" data-id="${l.id}">Remove</button></td>
+      </tr>`
+    )
+    .join('');
+}
+
+function bindLineRows(tbody, bill) {
+  if (!tbody) return;
+  tbody.querySelectorAll('.line-del').forEach((b) => b.addEventListener('click', () => removeLine(bill, b.dataset.id)));
+  tbody.querySelectorAll('.line-qty').forEach((b) =>
+    b.addEventListener('change', () => changeLine(bill, b.dataset.id, { qty: Math.max(1, Number(b.value) || 1) }))
+  );
+  tbody.querySelectorAll('.line-price').forEach((b) => {
+    const commit = () => changeLine(bill, b.dataset.id, { selling_price: b.value });
+    b.addEventListener('change', commit);
+    b.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        b.blur();
+      }
+    });
+  });
+}
+
+function setBill(bill) {
+  if (state.bill && state.bill.id === bill.id) state.bill = bill;
+  if (state.returnBill && state.returnBill.id === bill.id) state.returnBill = bill;
+  if (state.exchangeBill && state.exchangeBill.id === bill.id) state.exchangeBill = bill;
+}
+
+async function changeLine(bill, lineId, body) {
+  if (!bill) return;
+  try {
+    const updated = await api('/bills/' + bill.id + '/lines/' + lineId, { method: 'PATCH', body });
+    setBill(updated);
+    refreshBillViews();
+  } catch (err) {
+    toast(err.message, true);
+    refreshBillViews();
+  }
+}
+
+async function removeLine(bill, lineId) {
+  if (!bill) return;
+  try {
+    const updated = await api('/bills/' + bill.id + '/lines/' + lineId, { method: 'DELETE' });
+    setBill(updated);
+    refreshBillViews();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function refreshBillViews() {
+  if (state.posTab === 'exchanges') renderExchangePanel();
+  else renderBill();
   paintTotals();
 }
 
-function paintTotals() {
-  const bill = state.bill;
-  const sub = $('#t-sub');
-  if (!sub) return;
-  sub.textContent = plain(bill ? bill.subtotal : 0);
-  $('#t-disc').textContent = plain(bill ? bill.discount_total : 0);
-  $('#t-total').textContent = plain(bill ? bill.total : 0);
-}
-
-async function ensureBill() {
-  if (state.bill && state.bill.status === 'open') return state.bill;
-  const bill = await api('/bills', { body: {} });
-  state.bill = bill;
-  state.original = null;
-  renderBill();
-  return bill;
-}
+/* -------------------------------- sell ------------------------------------ */
 
 function renderBill() {
   const tbody = $('#bill-lines');
   if (!tbody) return;
   const bill = state.bill;
   if (!bill) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">Scan an item to start a bill.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">Scan an item to start a bill.</td></tr>';
     $('#bill-label').textContent = 'New bill';
     $('#bill-kind').textContent = '';
     $('#pos-sub').textContent = 'Scan an item to start a bill.';
     paintTotals();
     return;
   }
-  $('#bill-label').textContent = bill.label || (bill.kind === 'return' ? 'Return bill' : 'Current bill');
-  $('#bill-kind').textContent = bill.kind === 'return' ? 'Exchange / return · original ' + (state.original?.number || '') : 'Sale';
+  $('#bill-label').textContent = bill.label || 'Current bill';
+  $('#bill-kind').textContent = 'Sale';
   $('#pos-sub').textContent = (bill.lines || []).length + ' line(s) on this bill.';
   const disc = $('#bill-discount');
   if (disc && document.activeElement !== disc) disc.value = bill.discount_pct ?? 0;
-
-  if (!bill.lines.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">Scan an item to add it.</td></tr>';
-  } else {
-    tbody.innerHTML = bill.lines
-      .map(
-        (l) => `<tr class="${l.kind === 'credit' || l.kind === 'return' ? 'credit-row' : ''}">
-          <td>${esc(l.description)}</td>
-          <td class="num">${l.marked_price ? plain(l.marked_price) : '—'}</td>
-          <td class="num">${l.kind === 'sale' ? `<input class="line-disc" data-id="${l.id}" type="number" step="0.5" min="0" max="100" value="${l.discount_pct}">` : '—'}</td>
-          <td class="num">${plain(l.selling_price)}</td>
-          <td class="num"><input class="line-qty" data-id="${l.id}" type="number" min="1" value="${l.qty}"></td>
-          <td class="num">${plain(l.selling_price * l.qty)}</td>
-          <td class="num row-actions"><button class="ghost danger-text line-del" data-id="${l.id}">Remove</button></td>
-        </tr>`
-      )
-      .join('');
-  }
-  $$('.line-del').forEach((b) => b.addEventListener('click', () => removeLine(b.dataset.id)));
-  $$('.line-qty').forEach((b) => b.addEventListener('change', () => changeLine(b.dataset.id, { qty: Number(b.value) })));
-  $$('.line-disc').forEach((b) => b.addEventListener('change', () => changeLine(b.dataset.id, { discount_pct: Number(b.value) })));
+  tbody.innerHTML = linesTableHtml(bill);
+  bindLineRows(tbody, bill);
   paintTotals();
 }
 
-async function changeLine(lineId, body) {
-  if (!state.bill) return;
-  try {
-    if (body.selling_price !== undefined) {
-      const code = window.prompt('Approval code from an Admin or Manager:');
-      if (!code) return renderBill();
-      body.approval = code;
-    }
-    state.bill = await api('/bills/' + state.bill.id + '/lines/' + lineId, { method: 'PATCH', body });
-    renderBill();
-  } catch (err) {
-    toast(err.message, true);
-    renderBill();
-  }
+async function ensureBill() {
+  if (state.bill && state.bill.status === 'open') return state.bill;
+  const bill = await api('/bills', { body: {} });
+  state.bill = bill;
+  renderBill();
+  return bill;
 }
 
-async function removeLine(lineId) {
-  if (!state.bill) return;
-  try {
-    state.bill = await api('/bills/' + state.bill.id + '/lines/' + lineId, { method: 'DELETE' });
-    renderBill();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function scan(code) {
+async function addByCode(code) {
   const value = String(code || '').trim();
   if (!value) return;
-  const qty = Math.max(1, Number($('#scan-qty').value) || 1);
+  const qty = Math.max(1, Number($('#scan-qty')?.value) || 1);
   try {
     const bill = await ensureBill();
-    const data = await api('/bills/' + bill.id + '/scan', { body: { code: value, qty } });
+    const data = await api('/bills/' + bill.id + '/scan', { body: { code: value.toUpperCase(), qty } });
     state.bill = data.bill;
-    $('#scan').value = '';
-    $('#scan-qty').value = 1;
+    if ($('#scan')) $('#scan').value = '';
+    if ($('#scan-qty')) $('#scan-qty').value = 1;
     $('#sell-msg').textContent = '';
+    $('#sell-msg').className = 'msg';
     renderBill();
-    $('#scan').focus();
+    paintPayment();
+    $('#scan')?.focus();
   } catch (err) {
     $('#sell-msg').textContent = err.message;
     $('#sell-msg').className = 'msg error';
-    $('#scan').select();
+    $('#scan')?.select();
   }
 }
 
-$('#scan-add')?.addEventListener('click', () => scan($('#scan').value));
-$('#scan')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    scan(e.target.value);
+// The scan box is also a search box. It searches names, SKU codes and barcodes.
+function attachScanSearch(inputEl, resultsEl, onPick) {
+  if (!inputEl || !resultsEl) return;
+  let rows = [];
+  let index = -1;
+  let timer = null;
+  const hide = () => {
+    resultsEl.classList.add('hidden');
+    resultsEl.innerHTML = '';
+    index = -1;
+  };
+  const paint = () => {
+    resultsEl.innerHTML = rows
+      .map(
+        (r, i) => `<button type="button" class="scan-item ${i === index ? 'active' : ''}" data-i="${i}">
+          <span class="si-name">${esc(r.custom_name)}${r.brand ? ' · ' + esc(r.brand) : ''}</span>
+          <span class="si-meta">${esc(r.item_type)} · size ${esc(r.size)} · ${esc(r.code)} · ${money(r.marked_price)} · ${r.qty} in stock</span>
+        </button>`
+      )
+      .join('');
+    resultsEl.classList.toggle('hidden', !rows.length);
+    resultsEl.querySelectorAll('.scan-item').forEach((b) =>
+      b.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const row = rows[Number(b.dataset.i)];
+        rows = [];
+        hide();
+        if (row) onPick(row);
+      })
+    );
+  };
+  const run = async (q) => {
+    try {
+      rows = (await api('/skus?q=' + encodeURIComponent(q))).slice(0, 8);
+    } catch {
+      rows = [];
+    }
+    index = rows.length ? 0 : -1;
+    paint();
+  };
+  inputEl.addEventListener('input', () => {
+    const q = inputEl.value.trim();
+    clearTimeout(timer);
+    if (!q) {
+      rows = [];
+      hide();
+      return;
+    }
+    timer = setTimeout(() => run(q), 180);
+  });
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && rows.length) {
+      e.preventDefault();
+      index = (index + 1) % rows.length;
+      paint();
+    } else if (e.key === 'ArrowUp' && rows.length) {
+      e.preventDefault();
+      index = (index - 1 + rows.length) % rows.length;
+      paint();
+    } else if (e.key === 'Escape') {
+      rows = [];
+      hide();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (rows[index]) {
+        const row = rows[index];
+        rows = [];
+        hide();
+        onPick(row);
+      } else {
+        onPick({ code: inputEl.value.trim() });
+      }
+    }
+  });
+  inputEl.addEventListener('blur', () => setTimeout(hide, 160));
+}
+
+/* ------------------------------- payment ---------------------------------- */
+
+function paymentAmounts() {
+  const bill = currentPosBill();
+  const total = bill ? bill.total : 0;
+  const cash = moneyToCents($('#pay-cash')?.value);
+  const card = moneyToCents($('#pay-card')?.value);
+  return { total, cash, card, tendered: cash + card, change: cash + card - total };
+}
+
+function paintPayment() {
+  const info = $('#pay-info');
+  if (!info) return;
+  const { total, cash, card, tendered, change } = paymentAmounts();
+  if (total < 0) {
+    info.innerHTML = `<div class="pay-line ok"><span>Refund due</span><strong>${plain(-total)}</strong></div>`;
+    return;
   }
-});
+  if (!cash && !card) {
+    info.innerHTML = '<p class="muted small">Type the cash received and press Enter. Add a card amount for a split payment.</p>';
+    return;
+  }
+  let html = '';
+  if (tendered < total) {
+    html += `<div class="pay-line"><span>Still to pay</span><strong>${plain(total - tendered)}</strong></div>`;
+  } else {
+    html += `<div class="pay-line ok"><span>Change due</span><strong>${plain(change)}</strong></div>`;
+  }
+  if (cash && card) html += `<div class="muted small">Split payment: ${plain(cash)} cash and ${plain(card)} card.</div>`;
+  info.innerHTML = html;
+}
+
+function clearPayment() {
+  if ($('#pay-cash')) $('#pay-cash').value = '';
+  if ($('#pay-card')) $('#pay-card').value = '';
+  paintPayment();
+}
+
+function applyCash() {
+  const cash = $('#pay-cash');
+  if (cash && cash.value.trim()) cash.value = moneyInput(moneyToCents(cash.value));
+  const card = $('#pay-card');
+  if (card && card.value.trim()) card.value = moneyInput(moneyToCents(card.value));
+  paintPayment();
+}
+
+function paintTotals() {
+  const bill = currentPosBill();
+  const sub = $('#t-sub');
+  if (!sub) return;
+  const credits = bill
+    ? (bill.lines || []).filter((l) => l.kind === 'credit').reduce((s, l) => s + l.selling_price * l.qty, 0)
+    : 0;
+  sub.textContent = plain(bill ? bill.subtotal : 0);
+  $('#t-disc').textContent = plain(bill ? bill.discount_total : 0);
+  $('#t-credit').textContent = plain(credits);
+  $('#t-total').textContent = plain(bill ? bill.total : 0);
+  paintPayment();
+}
+
+async function closeBill() {
+  const bill = currentPosBill();
+  if (!bill) return toast('There is no bill to close.', true);
+  if (!(bill.lines || []).length) return toast('The bill has no items.', true);
+  const { total, cash, card, tendered } = paymentAmounts();
+  let payments;
+  if (total < 0) {
+    if (cash || card) return toast('This bill gives money back. Leave both payment boxes empty.', true);
+    payments = [{ method: 'cash', amount: Number((total / 100).toFixed(2)) }];
+  } else if (!cash && !card) {
+    payments = [{ method: 'cash', amount: Number((total / 100).toFixed(2)) }];
+  } else {
+    if (tendered < total) return toast('Payment is less than the total.', true);
+    payments = [];
+    if (cash) payments.push({ method: 'cash', amount: Number((cash / 100).toFixed(2)) });
+    if (card) payments.push({ method: 'card', amount: Number((card / 100).toFixed(2)) });
+  }
+  const paid = payments.reduce((s, p) => s + Math.round(p.amount * 100), 0);
+  const change = paid - total;
+  const rows = payments
+    .map((p) => `<div><span class="muted">${p.method === 'card' ? 'Card' : 'Cash'}</span><strong>${money(Math.round(p.amount * 100))}</strong></div>`)
+    .join('');
+  const summary = `<div class="totals">
+    <div><span class="muted">Payable</span><strong>${money(total)}</strong></div>
+    ${rows}
+    <div class="grand"><span>${total < 0 ? 'Refund due' : 'Change due'}</span><strong>${money(Math.abs(total < 0 ? total : change))}</strong></div>
+  </div>`;
+  const go = await openAsk({
+    title: bill.kind === 'return' ? 'Complete this exchange?' : 'Take payment',
+    html: summary,
+    okText: bill.kind === 'return' ? 'Complete' : 'Close bill',
+  });
+  if (!go) return;
+  try {
+    const data = await api('/bills/' + bill.id + '/close', { body: { payments } });
+    const wasExchange = bill.kind === 'return';
+    if (wasExchange) {
+      state.exchangeBill = null;
+      state.exchangeOriginal = null;
+    } else {
+      state.bill = null;
+    }
+    clearPayment();
+    if (wasExchange) renderExchangePanel();
+    else renderBill();
+    paintTotals();
+    const changeLine =
+      data.change > 0 ? `<div class="grand"><span>Change due</span><strong>${money(data.change)}</strong></div>` : '';
+    const loyaltyLine =
+      data.loyalty > 0
+        ? `<p class="muted small">Loyalty credit for the next visit: ${money(data.loyalty)}. It prints on the receipt.</p>`
+        : '';
+    showResult({
+      title: wasExchange ? 'Exchange complete' : 'Bill closed',
+      html: `<div class="totals">
+          <div><span class="muted">Bill</span><strong>${esc(data.bill.number)}</strong></div>
+          <div><span class="muted">Payable</span><strong>${money(data.bill.total)}</strong></div>
+          ${changeLine}
+        </div>${loyaltyLine}`,
+      printUrl: '/receipt.html?id=' + encodeURIComponent(data.bill.id) + '&print=1',
+    });
+    $('#scan')?.focus();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* -------------------------------- detail ---------------------------------- */
+
+function returnDetailHtml() {
+  const bill = state.returnBill;
+  const credit = bill ? -bill.total : 0;
+  return `
+    <div class="panel detail-panel">
+      <h3>Return summary</h3>
+      ${
+        bill
+          ? `<div class="totals">
+              <div><span class="muted">Pieces back</span><strong>${(bill.lines || [])
+                .filter((l) => l.kind === 'return')
+                .reduce((s, l) => s + l.qty, 0)}</strong></div>
+              <div class="grand"><span>Value</span><strong>${plain(credit)}</strong></div>
+            </div>
+            <button id="return-voucher" class="primary big" ${credit <= 0 ? 'disabled' : ''}>Issue voucher</button>
+            <p class="muted small">A voucher is single use and has no expiry.</p>`
+          : '<p class="empty-tip">Find a bill in the Returns tab.</p>'
+      }
+    </div>`;
+}
+
+function posDetailHtml() {
+  if (state.posTab === 'returns') return returnDetailHtml();
+  if (state.posTab === 'held') {
+    return `<div class="panel detail-panel"><h3>Held bills</h3><p class="muted small">A held bill keeps its items. Pick Resume to load it back into Sell.</p></div>`;
+  }
+  const heading = state.posTab === 'exchanges' ? 'Exchange balance' : 'Payment';
+  return `
+    <div class="panel detail-panel">
+      <h3>${heading}</h3>
+      <div class="totals">
+        <div><span class="muted">Marked total</span><strong id="t-sub">0.00</strong></div>
+        <div><span class="muted">Discount</span><strong id="t-disc">0.00</strong></div>
+        <div><span class="muted">Voucher / credit</span><strong id="t-credit">0.00</strong></div>
+        <div class="grand"><span>Payable</span><strong id="t-total">0.00</strong></div>
+      </div>
+      <div class="pay-grid">
+        <label>Cash received <input id="pay-cash" inputmode="decimal" autocomplete="off" placeholder="0.00" /></label>
+        <label>Card <input id="pay-card" inputmode="decimal" autocomplete="off" placeholder="0.00" /></label>
+      </div>
+      <div id="pay-info" class="pay-info"></div>
+      <div class="pay-buttons">
+        <button id="pay-apply" class="ghost">Apply cash</button>
+        <button id="pay-clear" class="ghost">Clear</button>
+      </div>
+      <button id="pay-close" class="primary big">${state.posTab === 'exchanges' ? 'Complete exchange' : 'Take payment'}</button>
+      <hr />
+      <h3>Voucher or loyalty credit</h3>
+      <p class="muted small">One code per bill. Codes cannot be stacked.</p>
+      <div class="row">
+        <input id="redeem-code" placeholder="Voucher or credit code" />
+        <button id="redeem-btn" class="ghost">Apply</button>
+      </div>
+      <div id="bill-credits" class="small muted"></div>
+    </div>`;
+}
+
+function renderPosDetail() {
+  $('#detail').innerHTML = posDetailHtml();
+  if (state.posTab === 'returns') {
+    $('#return-voucher')?.addEventListener('click', issueVoucher);
+    return;
+  }
+  if (state.posTab === 'held') return;
+  $('#pay-close')?.addEventListener('click', closeBill);
+  $('#redeem-btn')?.addEventListener('click', redeemCode);
+  $('#redeem-code')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      redeemCode();
+    }
+  });
+  $('#pay-apply')?.addEventListener('click', applyCash);
+  $('#pay-clear')?.addEventListener('click', clearPayment);
+  ['#pay-cash', '#pay-card'].forEach((sel) => {
+    const el = $(sel);
+    el?.addEventListener('input', paintPayment);
+    el?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyCash();
+      }
+    });
+  });
+  paintTotals();
+}
+
+function showPosTab(tab) {
+  state.posTab = tab;
+  $$('#pos-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  ['sell', 'returns', 'exchanges', 'held'].forEach((key) => $('#tab-' + key)?.classList.toggle('hidden', key !== tab));
+  renderPosDetail();
+  if (tab === 'sell') {
+    renderBill();
+    setTimeout(() => $('#scan')?.focus(), 0);
+  }
+  if (tab === 'returns') renderReturnPanel();
+  if (tab === 'exchanges') renderExchangePanel();
+  if (tab === 'held') refreshHeld();
+  paintTotals();
+}
+
+/* ------------------------------- credits ---------------------------------- */
+
+async function redeemCode() {
+  const code = $('#redeem-code').value.trim();
+  if (!code) return;
+  try {
+    const bill = state.posTab === 'exchanges' ? state.exchangeBill : await ensureBill();
+    if (!bill) return toast('Find the original bill first.', true);
+    const data = await api('/bills/' + bill.id + '/redeem', { body: { code } });
+    setBill(data);
+    $('#redeem-code').value = '';
+    renderPosDetail();
+    refreshBillViews();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* -------------------------------- held ------------------------------------ */
+
+async function refreshHeld() {
+  const el = $('#held-list');
+  if (!el) return;
+  let bills = [];
+  try {
+    bills = await api('/bills?status=held');
+  } catch {
+    bills = [];
+  }
+  const count = $('#held-count');
+  if (count) count.textContent = bills.length ? String(bills.length) : '';
+  el.innerHTML = bills.length
+    ? bills
+        .map(
+          (b) => `<div class="held-item"><span>${esc(b.label || 'Bill')}<br><span class="muted small">${money(b.total)}</span></span>
+        <button class="ghost" data-id="${b.id}">Resume</button></div>`
+        )
+        .join('')
+    : '<p class="muted small">No held bills.</p>';
+  $$('#held-list button').forEach((b) => b.addEventListener('click', () => resumeHeld(b.dataset.id)));
+}
+
+async function resumeHeld(id) {
+  try {
+    if (state.bill && (state.bill.lines || []).length) {
+      const ok = await openAsk({
+        title: 'Load the held bill?',
+        html: '<p>The bill on screen is held first, so its items are kept.</p>',
+        okText: 'Load held bill',
+      });
+      if (!ok) return;
+      await api('/bills/' + state.bill.id + '/status', {
+        body: { status: 'held', label: state.bill.label || 'Auto-held' },
+      });
+    }
+    state.bill = await api('/bills/' + id);
+    showPosTab('sell');
+    renderBill();
+    toast('Held bill loaded.');
+    refreshHeld();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ------------------------- returns and exchanges -------------------------- */
+
+async function findBill(kind) {
+  const input = $(kind === 'return' ? '#return-bill' : '#exchange-bill');
+  const number = input ? input.value.trim() : '';
+  if (!number) return toast('Type the bill number first.', true);
+  try {
+    const data = await api('/returns', { body: { bill_number: number } });
+    if (kind === 'return') {
+      state.returnBill = data.bill;
+      state.original = data.original;
+    } else {
+      state.exchangeBill = data.bill;
+      state.exchangeOriginal = data.original;
+    }
+    if (kind === 'return') renderReturnPanel();
+    else renderExchangePanel();
+    renderPosDetail();
+    paintTotals();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function originalLinesHtml(original, bill, kind) {
+  if (!original) return '';
+  const rows = (original.lines || []).filter((l) => l.kind === 'sale');
+  if (!rows.length) return '<p class="empty-tip">This bill has no sale lines.</p>';
+  return `<div class="table-wrap"><table class="lines">
+    <thead><tr><th>Item</th><th class="num">Paid</th><th class="num">Qty</th><th>State</th><th></th></tr></thead>
+    <tbody>${rows
+      .map((l) => {
+        const onBill = (bill?.lines || []).some((x) => x.kind === 'return' && x.description === 'RETURN · ' + l.description);
+        const returned = Number(l.returned_qty || 0);
+        const gone = onBill || returned >= l.qty;
+        const stateText = onBill ? 'On this bill' : returned > 0 ? 'Returned before' : '';
+        return `<tr>
+          <td>${esc(l.description)}</td>
+          <td class="num">${plain(l.selling_price)}</td>
+          <td class="num">${l.qty}</td>
+          <td class="muted small">${stateText}</td>
+          <td class="num"><button class="ghost return-line" data-id="${l.id}" ${gone ? 'disabled' : ''}>Return</button></td>
+        </tr>`;
+      })
+      .join('')}</tbody>
+  </table></div>`;
+}
+
+function renderReturnPanel() {
+  const el = $('#return-panel');
+  if (!el) return;
+  const bill = state.returnBill;
+  const original = state.original;
+  if (!bill) {
+    el.innerHTML = `
+      <h2>Returns</h2>
+      <p class="muted small">Find the original bill. Then mark the pieces that come back. A return with no new item gives a voucher.</p>
+      <div class="row"><input id="return-bill" placeholder="Bill number" /><button id="return-find" class="primary">Find bill</button></div>
+      <p class="msg" id="return-msg"></p>`;
+    $('#return-find')?.addEventListener('click', () => findBill('return'));
+    $('#return-bill')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') findBill('return');
+    });
+    return;
+  }
+  el.innerHTML = `
+    <div class="row between">
+      <h2>Return · ${esc(original?.number || '')}</h2>
+      <button id="return-clear" class="ghost">Clear</button>
+    </div>
+    <p class="muted small">Choose the pieces that come back. Ask an Admin or Manager for the 6-digit approval code.</p>
+    ${originalLinesHtml(original, bill, 'return')}
+    <p class="msg" id="return-msg"></p>`;
+  $('#return-clear')?.addEventListener('click', clearReturn);
+  $$('#return-panel .return-line').forEach((b) => b.addEventListener('click', () => startReturnLine('return', b.dataset.id)));
+  if (!$('#return-note')) el.insertAdjacentHTML('beforeend', '<p class="muted small" id="return-note"></p>');
+}
+
+function attachExchangeSearch() {
+  attachScanSearch($('#ex-scan'), $('#ex-results'), (row) => addToExchange(row.code));
+  $('#ex-add')?.addEventListener('click', () => addToExchange($('#ex-scan')?.value));
+}
+
+async function addToExchange(code) {
+  const bill = state.exchangeBill;
+  if (!bill) return toast('Find the original bill first.', true);
+  const value = String(code || '').trim();
+  if (!value) return;
+  const qty = Math.max(1, Number($('#ex-qty')?.value) || 1);
+  try {
+    const data = await api('/bills/' + bill.id + '/scan', { body: { code: value.toUpperCase(), qty } });
+    state.exchangeBill = data.bill;
+    if ($('#ex-scan')) $('#ex-scan').value = '';
+    if ($('#ex-qty')) $('#ex-qty').value = 1;
+    renderExchangePanel();
+    paintTotals();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderExchangePanel() {
+  const el = $('#exchange-panel');
+  if (!el) return;
+  const bill = state.exchangeBill;
+  const original = state.exchangeOriginal;
+  if (!bill) {
+    el.innerHTML = `
+      <h2>Exchanges</h2>
+      <p class="muted small">Find the original bill, take back the pieces, then add the new pieces. You can take or refund the difference.</p>
+      <div class="row"><input id="exchange-bill" placeholder="Bill number" /><button id="exchange-find" class="primary">Find bill</button></div>`;
+    $('#exchange-find')?.addEventListener('click', () => findBill('exchange'));
+    $('#exchange-bill')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') findBill('exchange');
+    });
+    return;
+  }
+  el.innerHTML = `
+    <div class="row between">
+      <h2>Exchange · ${esc(original?.number || '')}</h2>
+      <button id="exchange-clear" class="ghost">Clear</button>
+    </div>
+    <h3>Pieces that come back</h3>
+    ${originalLinesHtml(original, bill, 'exchange')}
+    <h3 style="margin-top:16px">New pieces</h3>
+    <div class="scan-row">
+      <div class="scan-wrap">
+        <input id="ex-scan" class="scan" autocomplete="off" placeholder="Scan a barcode, or type a name or SKU code" />
+        <div id="ex-results" class="scan-results hidden"></div>
+      </div>
+      <input id="ex-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
+      <button id="ex-add" class="primary">Add</button>
+    </div>
+    <div class="table-wrap">
+      <table class="lines">
+        <thead><tr><th>Item</th><th class="num">Marked</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody id="ex-lines">${linesTableHtml(bill)}</tbody>
+      </table>
+    </div>
+    <p class="muted small">The right column shows the difference to pay or refund.</p>`;
+  $('#exchange-clear')?.addEventListener('click', clearExchange);
+  $$('#exchange-panel .return-line').forEach((b) => b.addEventListener('click', () => startReturnLine('exchange', b.dataset.id)));
+  bindLineRows($('#ex-lines'), bill);
+  attachExchangeSearch();
+}
+
+async function startReturnLine(kind, lineId) {
+  const bill = kind === 'return' ? state.returnBill : state.exchangeBill;
+  if (!bill) return;
+  const res = await openAsk({
+    title: 'Approve this return',
+    html: `<label class="check"><input type="checkbox" data-field="checklist" /> Hang tag is on, the item is not worn or washed, and it is not innerwear</label>
+      <label>Approval code from an Admin or Manager
+        <input data-field="approval" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" />
+      </label>`,
+    okText: 'Return item',
+    validate: (v) => {
+      if (!v.checklist) return 'Tick the checklist first.';
+      if (!String(v.approval || '').trim()) return 'The approval code is needed.';
+      return '';
+    },
+  });
+  if (!res) return;
+  try {
+    const updated = await api('/bills/' + bill.id + '/return-line', {
+      method: 'POST',
+      body: { line_id: lineId, approval: String(res.approval).trim(), checklist_ok: true },
+    });
+    setBill(updated);
+    if (kind === 'return') renderReturnPanel();
+    else renderExchangePanel();
+    renderPosDetail();
+    paintTotals();
+    toast('Returned piece added.');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function clearReturn() {
+  if (state.returnBill) await api('/bills/' + state.returnBill.id + '/status', { body: { status: 'discarded' } }).catch(() => {});
+  state.returnBill = null;
+  state.original = null;
+  renderReturnPanel();
+  renderPosDetail();
+  paintTotals();
+}
+
+async function clearExchange() {
+  if (state.exchangeBill) await api('/bills/' + state.exchangeBill.id + '/status', { body: { status: 'discarded' } }).catch(() => {});
+  state.exchangeBill = null;
+  state.exchangeOriginal = null;
+  renderExchangePanel();
+  renderPosDetail();
+  paintTotals();
+}
+
+async function issueVoucher() {
+  const bill = state.returnBill;
+  if (!bill) return;
+  if (!(bill.lines || []).length) return toast('Add the returned pieces first.', true);
+  const value = -bill.total;
+  const go = await openAsk({
+    title: 'Issue a voucher?',
+    html: `<p>This closes the return and gives a voucher for ${money(value)}. The pieces go back into stock.</p>`,
+    okText: 'Issue voucher',
+  });
+  if (!go) return;
+  try {
+    const data = await api('/bills/' + bill.id + '/voucher', { method: 'POST', body: {} });
+    state.returnBill = null;
+    state.original = null;
+    renderReturnPanel();
+    renderPosDetail();
+    paintTotals();
+    showResult({
+      title: 'Voucher issued',
+      html: `<div class="totals">
+          <div><span class="muted">Code</span><strong class="mono">${esc(data.voucher.code)}</strong></div>
+          <div class="grand"><span>Value</span><strong>${money(data.voucher.amount)}</strong></div>
+        </div>
+        <p class="muted small">Give the code to the customer. It is single use and cannot be stacked.</p>`,
+      printUrl: '/receipt.html?code=' + encodeURIComponent(data.voucher.code) + '&print=1',
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ------------------------------ bindings ---------------------------------- */
+
+$$('#pos-tabs .tab').forEach((b) => b.addEventListener('click', () => showPosTab(b.dataset.tab)));
+$('#held-refresh')?.addEventListener('click', refreshHeld);
+$('#scan-add')?.addEventListener('click', () => addByCode($('#scan')?.value));
+attachScanSearch($('#scan'), $('#scan-results'), (row) => addByCode(row.code));
 
 $('#bill-discount')?.addEventListener('change', async (e) => {
   try {
     const bill = await ensureBill();
     state.bill = await api('/bills/' + bill.id + '/discount', { body: { discount_pct: Number(e.target.value) } });
     renderBill();
+    paintPayment();
   } catch (err) {
     toast(err.message, true);
   }
@@ -466,12 +1126,19 @@ $('#bill-discount')?.addEventListener('change', async (e) => {
 $('#bill-hold')?.addEventListener('click', async () => {
   try {
     const bill = await ensureBill();
-    const label = window.prompt('Name this bill (for example "blue shirt customer"):') || '';
-    await api('/bills/' + bill.id + '/status', { body: { status: 'held', label } });
+    if (!(bill.lines || []).length) return toast('The bill is empty.', true);
+    const res = await openAsk({
+      title: 'Hold this bill',
+      html: '<label>Name this bill<input data-field="label" placeholder="For example: blue shirt customer" /></label>',
+      okText: 'Hold bill',
+    });
+    if (!res) return;
+    await api('/bills/' + bill.id + '/status', { body: { status: 'held', label: String(res.label || '').trim() } });
     state.bill = null;
     renderBill();
+    paintTotals();
     await refreshHeld();
-    $('#scan')?.focus();
+    toast('Bill held.');
   } catch (err) {
     toast(err.message, true);
   }
@@ -479,110 +1146,27 @@ $('#bill-hold')?.addEventListener('click', async () => {
 
 $('#bill-clear')?.addEventListener('click', async () => {
   try {
-    if (!state.bill) return;
-    if (!window.confirm('Discard this bill? Its items are not sold.')) return;
-    await api('/bills/' + state.bill.id + '/status', { body: { status: 'discarded' } });
+    const bill = await ensureBill();
+    if (!(bill.lines || []).length) {
+      state.bill = null;
+      renderBill();
+      return;
+    }
+    const go = await openAsk({
+      title: 'Discard this bill?',
+      html: '<p>The items come off the bill and are not sold.</p>',
+      okText: 'Discard bill',
+    });
+    if (!go) return;
+    await api('/bills/' + bill.id + '/status', { body: { status: 'discarded' } });
     state.bill = null;
-    state.original = null;
     renderBill();
+    paintTotals();
     await refreshHeld();
   } catch (err) {
     toast(err.message, true);
   }
 });
-
-async function closeBill() {
-  try {
-    const bill = await ensureBill();
-    if (!state.bill.lines.length) return toast('The bill has no items.', true);
-    const method = $('#pay-method').value;
-    const receivedRaw = $('#pay-received').value.trim();
-    const received = receivedRaw ? Math.round(Number(receivedRaw.replace(/[^0-9.]/g, '')) * 100) : 0;
-    if (received > 0 && received < bill.total) return toast('Cash received is less than the total.', true);
-    const payload = { method, payments: [{ method, amount: received > 0 ? received : bill.total }] };
-    const data = await api('/bills/' + bill.id + '/close', { body: payload });
-    state.bill = null;
-    state.original = null;
-    $('#pay-received').value = '';
-    renderBill();
-    $('#sell-msg').textContent = data.change > 0 ? 'Change due: ' + money(data.change) : '';
-    window.open('/receipt.html?id=' + data.bill.id + '&print=1', '_blank', 'width=380,height=680');
-    $('#scan')?.focus();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function refreshHeld() {
-  const el = $('#held-list');
-  if (!el) return;
-  try {
-    const bills = await api('/bills?status=held');
-    el.innerHTML = bills.length
-      ? bills
-          .map(
-            (b) => `<div class="held-item"><span>${esc(b.label || 'Bill')}<br><span class="muted small">${plain(b.total)}</span></span>
-        <button class="ghost" data-id="${b.id}">Resume</button></div>`
-          )
-          .join('')
-      : '<p class="muted small">No held bills.</p>';
-    $$('#held-list button').forEach((b) =>
-      b.addEventListener('click', async () => {
-        if (state.bill && state.bill.lines.length && !window.confirm('Replace the current bill with this one?')) return;
-        state.bill = await api('/bills/' + b.dataset.id);
-        state.original = null;
-        renderBill();
-        $('#scan')?.focus();
-      })
-    );
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-async function startReturn() {
-  const number = $('#return-bill').value.trim();
-  if (!number) return toast('Type the bill number first.', true);
-  try {
-    const data = await api('/returns', { body: { bill_number: number } });
-    state.bill = data.bill;
-    state.original = data.original;
-    renderBill();
-    const saleLines = data.original.lines.filter((l) => l.kind === 'sale');
-    const pick = window.prompt(
-      'Which item comes back? Type its number.\n\n' + saleLines.map((l, i) => i + 1 + ') ' + l.description + ' · ' + plain(l.selling_price)).join('\n')
-    );
-    if (!pick) {
-      $('#return-note').textContent = 'Return bill opened. Add the returned item on the bill.';
-      return;
-    }
-    const line = saleLines[Number(pick) - 1];
-    if (!line) return toast('No such line.', true);
-    const code = window.prompt('Approval code from an Admin or Manager (checklist: not a change of mind, hang tag on, not worn):');
-    if (!code) return;
-    state.bill = await api('/bills/' + state.bill.id + '/return-line', {
-      body: { line_id: line.id, approval: code, checklist_ok: true },
-    });
-    renderBill();
-    $('#return-note').textContent = 'Returned item added. Scan new items, or issue a voucher if there are none.';
-    $('#return-bill').value = '';
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-async function redeemCode() {
-  const code = $('#redeem-code').value.trim();
-  if (!code) return;
-  try {
-    const bill = await ensureBill();
-    state.bill = await api('/bills/' + bill.id + '/redeem', { body: { code } });
-    $('#redeem-code').value = '';
-    renderBill();
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
 
 /* ----------------------------- inventory --------------------------------- */
 

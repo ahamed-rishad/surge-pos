@@ -138,8 +138,10 @@ try {
   check('cashier can change the bill discount', disc.status === 200 && disc.data.total === 225000, disc.data.total);
 
   await call('/bills/' + bill.data.id + '/discount', { method: 'POST', body: { discount_pct: 20 } });
-  const closed = await call('/bills/' + bill.data.id + '/close', { method: 'POST', body: { method: 'cash', payments: [{ method: 'cash', amount: 200000 }] } });
+  // Payment amounts are in rupees. 2,500 given on a 2,000 bill gives 500 change.
+  const closed = await call('/bills/' + bill.data.id + '/close', { method: 'POST', body: { payments: [{ method: 'cash', amount: 2500 }] } });
   check('bill closes and gets a number', closed.status === 200 && !!closed.data.bill.number, JSON.stringify(closed.data));
+  check('cash received is not multiplied by 100', closed.data.change === 50000, closed.data.change);
   check('loyalty credit is 5% of the total', closed.data.loyalty === 10000, closed.data.loyalty);
   const billNumber = closed.data.bill.number;
   const billId = closed.data.bill.id;
@@ -149,6 +151,24 @@ try {
 
   const receipt = await call('/bills/' + billId);
   check('receipt data has a loyalty code', receipt.data.loyalty && receipt.data.loyalty.code, JSON.stringify(receipt.data.loyalty));
+
+  // Any user can change the price on this bill only. The marked price stays.
+  const priced = (await call('/bills', { method: 'POST', body: {} })).data;
+  const pricedScan = await call('/bills/' + priced.id + '/scan', { method: 'POST', body: { code: sku32.code } });
+  const pricedLine = pricedScan.data.bill.lines[0];
+  const newPrice = await call('/bills/' + priced.id + '/lines/' + pricedLine.id, {
+    method: 'PATCH',
+    body: { selling_price: '1800' },
+  });
+  check('a cashier can edit a line price without approval', newPrice.status === 200, JSON.stringify(newPrice.data));
+  check(
+    'the line price sets the discount to match',
+    newPrice.data.lines[0].selling_price === 180000 && newPrice.data.lines[0].discount_pct === 28,
+    JSON.stringify(newPrice.data.lines[0])
+  );
+  const markedStill = await call('/skus?q=' + sku32.code);
+  check('the marked price does not change', markedStill.data[0].marked_price === 250000, markedStill.data[0].marked_price);
+  await call('/bills/' + priced.id + '/status', { method: 'POST', body: { status: 'discarded' } });
 
   // Cashier cannot void.
   const voidTry = await call('/bills/' + billId + '/void', { method: 'POST', body: { reason: 'test', approval: '000000' } });
@@ -206,8 +226,22 @@ try {
   check('voucher is accepted on an equal or larger bill', redeemed.status === 200, JSON.stringify(redeemed.data));
   check('voucher makes a negative line', redeemed.data.lines.some((l) => l.selling_price < 0));
 
-  const closeVoucher = await call('/bills/' + active.id + '/close', { method: 'POST', body: { method: 'cash', payments: [{ method: 'cash', amount: redeemed.data.total }] } });
+  // A second voucher or credit cannot stack on the same bill.
+  const stack = await call('/bills/' + active.id + '/redeem', { method: 'POST', body: { code: receipt.data.loyalty.code } });
+  check('a second voucher or credit is refused', stack.status === 400, JSON.stringify(stack.data));
+
+  // Cash and card can pay one bill together.
+  const splitCard = redeemed.data.total / 100 - 1000;
+  const closeVoucher = await call('/bills/' + active.id + '/close', {
+    method: 'POST',
+    body: { payments: [{ method: 'cash', amount: 1000 }, { method: 'card', amount: splitCard }] },
+  });
   check('bill with a voucher closes', closeVoucher.status === 200, JSON.stringify(closeVoucher.data));
+  check(
+    'cash and card pay one bill together',
+    closeVoucher.data.bill.payments.length === 2 && closeVoucher.data.change === 0,
+    JSON.stringify(closeVoucher.data.bill.payments)
+  );
 
   const vouchers = await call('/vouchers');
   check('the used voucher is no longer outstanding', vouchers.data.length === 0, JSON.stringify(vouchers.data));

@@ -41,15 +41,21 @@ async function renderBill(id) {
   const [bill, boot] = await Promise.all([get('/bills/' + encodeURIComponent(id)), get('/bootstrap')]);
   const s = boot.settings || {};
   const isReturn = bill.kind === 'return';
+  // The receipt shows the discounted value, not the discount percent.
   const rows = bill.lines
-    .map(
-      (l) => `<tr>
-      <td>${esc(l.description)}<br><span class="small">${esc(l.qty)} × ${money(l.marked_price, s.currency)}${
-        l.discount_pct ? ' · ' + l.discount_pct + '% off' : ''
-      }</span></td>
-      <td class="num">${money(l.selling_price * l.qty, s.currency)}</td>
-    </tr>`
-    )
+    .map((l) => {
+      if (l.kind === 'credit') {
+        return `<tr><td>${esc(l.description)}</td><td class="num">${money(l.selling_price * l.qty, s.currency)}</td></tr>`;
+      }
+      const was =
+        l.kind === 'sale' && l.marked_price && l.marked_price !== l.selling_price
+          ? `<br><span class="small muted">Was ${money(l.marked_price, s.currency)}</span>`
+          : '';
+      return `<tr><td>${esc(l.description)}<br><span class="small">${esc(l.qty)} × ${money(
+        l.selling_price,
+        s.currency
+      )}</span>${was}</td><td class="num">${money(l.selling_price * l.qty, s.currency)}</td></tr>`;
+    })
     .join('');
 
   const paid = bill.payments.reduce((sum, p) => sum + p.amount, 0);

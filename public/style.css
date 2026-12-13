@@ -253,6 +253,69 @@ dialog.dialog {
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.2);
 }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.dialog-actions { justify-content: flex-end; margin-top: 14px; }
+#ask-body { display: grid; gap: 10px; }
+
+/* sell tabs */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tab {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 14px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tab:hover { color: var(--ink); border-color: transparent; border-bottom-color: #b9c0ca; }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); background: transparent; }
+.tab-count { background: #eef1f4; border-radius: 999px; padding: 0 7px; font-size: 11px; margin-left: 5px; }
+.tab-count:empty { display: none; }
+
+/* scan search */
+.scan-wrap { position: relative; flex: 1; min-width: 0; }
+.scan-wrap .scan { width: 100%; }
+.scan-results {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.scan-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 8px 10px;
+  background: #fff;
+}
+.scan-item:last-child { border-bottom: none; }
+.scan-item:hover, .scan-item.active { background: #eef4ff; }
+.scan-item .si-name { font-weight: 600; }
+.scan-item .si-meta { font-size: 12px; color: var(--muted); }
+
+/* payment */
+.pay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.pay-grid input { width: 100%; }
+.pay-info { margin-top: 10px; display: grid; gap: 6px; }
+.pay-line { display: flex; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 8px; background: #f8f9fb; }
+.pay-line strong { font-variant-numeric: tabular-nums; }
+.pay-line.ok { background: #eaf7ef; color: var(--ok); }
+.pay-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+#pay-close { width: 100%; }
+.lines input.line-price { width: 84px; }
+.rail-version { padding: 4px 10px 0; font-size: 11px; color: #7d8696; }
+.rail:not(.open) .rail-version { display: none; }
 
 /* labels */
 #sheet-holder { overflow: hidden; }

@@ -1,5 +1,10 @@
 # Shop Suite — local first
 
+Version 0.3. The Sell page now has four tabs (Sell, Returns, Exchanges, Held bills).
+It shows change due before the bill closes, takes cash and card on one bill, lets any
+user change the price of a line for that bill only, searches items by name or code,
+and uses pop-ups in place of message boxes.
+
 A small platform for shop apps. It runs on one Windows PC with no internet. The
 first apps are Inventory, POS and Labels. A super admin can make more tenants when
 the platform is hosted in the cloud.
