@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Receipt</title>
+    <style>
+      @page { size: 60mm auto; margin: 2mm; }
+      html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+      body { width: 56mm; padding: 2mm; font: 12px/1.35 "Segoe UI", Arial, sans-serif; }
+      .center { text-align: center; }
+      .shop { font-size: 15px; font-weight: 700; }
+      .muted { color: #333; }
+      hr { border: none; border-top: 1px dashed #000; margin: 5px 0; }
+      table { width: 100%; border-collapse: collapse; }
+      td, th { padding: 2px 0; vertical-align: top; }
+      .num { text-align: right; }
+      .total { font-size: 15px; font-weight: 700; }
+      .bar { height: 34px; margin: 6px 0; background: repeating-linear-gradient(90deg, #000 0 1px, #fff 1px 3px); }
+      .barcode { font-family: ui-monospace, Consolas, monospace; letter-spacing: 2px; font-size: 11px; }
+      .actions { margin: 10px 0; display: flex; gap: 8px; }
+      button { font: inherit; padding: 8px 14px; }
+      .dup { border: 1px solid #000; padding: 1px 4px; font-size: 10px; display: inline-block; }
+      @media print { .actions { display: none; } body { padding: 0; } }
+    </style>
+  </head>
+  <body>
+    <div class="actions">
+      <button onclick="window.print()">Print</button>
+      <button onclick="window.close()">Close</button>
+    </div>
+    <div id="receipt">Loading…</div>
+    <script type="module" src="/receipt.js"></script>
+  </body>
+</html>

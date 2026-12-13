@@ -1,8 +1,28 @@
-# Shop POS — local first
+# Shop Suite — local first
 
-A point-of-sale and stock app for one small shop. It runs on one Windows PC with no
-internet. It is built so that a cloud version with sync can be added later without
-a rewrite.
+A small platform for shop apps. It runs on one Windows PC with no internet. The
+first apps are Inventory, POS and Labels. A super admin can make more tenants when
+the platform is hosted in the cloud.
+
+## The screen
+
+Three columns:
+
+1. **Left rail** — the apps. Press ☰ to show or hide the app names.
+2. **Middle** — the work: lists and edit forms.
+3. **Right** — the result: totals, item detail, label sheet, tenant settings.
+
+## Apps and rules
+
+| App | What it does | Needs |
+|-----|--------------|-------|
+| Inventory | Products, sizes, stock ledger, stock adjustments, CSV import | nothing |
+| POS | Selling, bills, returns, vouchers, reports | Inventory |
+| Labels | Reads a CSV or the stock list and prints a label sheet | nothing |
+
+Inventory can run alone. POS is only on when the tenant also has Inventory, because
+a sale must move stock. The super admin sets the custom fields a tenant may use; the
+same fields can print on a label.
 
 ## Requirements
 
@@ -20,13 +40,17 @@ so the whole folder can be copied to another PC as it is.
 3. The browser opens `http://localhost:3001`.
 4. Log in. The first run makes these users:
 
-   | User      | PIN  | Role    |
-   |-----------|------|---------|
-   | `owner`   | 1234 | Admin   |
-   | `manager` | 2222 | Manager |
-   | `cashier` | 3333 | Cashier |
+   | User        | PIN  | Role        |
+   |-------------|------|-------------|
+   | `owner`     | 1234 | Admin       |
+   | `manager`   | 2222 | Manager     |
+   | `cashier`   | 3333 | Cashier     |
+   | `superadmin`| 9999 | Super admin |
 
-   Change all three PINs in **Admin → Users** the first day.
+   Change all four PINs the first day. Staff change their own PIN in **My profile**.
+   The shop Admin changes other PINs in **Shop settings → Users**.
+
+   The super admin sees only the **Tenants** app. Shop users never see it.
 
 To stop the app, close the black window or press Ctrl+C in it.
 
@@ -64,11 +88,19 @@ To stop the app, close the black window or press Ctrl+C in it.
 - Void with an approval code.
 - Daily report, stock report, audit log.
 - Approval codes use a standard 6-digit authenticator code (TOTP). Show your
-  secret in **Admin → My authenticator** and add it to a free app.
+  secret in **Reports** or **Shop settings** and add it to a free app.
+- Label app: reads a CSV or the stock list. Each label is 2 by 2 inch by default.
+  Set the paper (A4, Letter, A3, A5, 4x6 or a custom size), the page margin, the
+  gap, the columns and the font size. The sheet fits the labels to the paper and
+  prints on any printer the browser can see. The barcode is Code 39.
+- Custom fields: the super admin adds fields per tenant (text, number, date or pick
+  list). They show in the Inventory product form and can print on a label.
+- Platform console: the super admin makes tenants, sets their apps, suspends and
+  restarts them, and edits their contact details and custom fields.
 
 Not built yet: shift/cash reconciliation screen, stocktake sessions, goods receipt
-list, custom fields, super-admin multi-business layer, the separate label app,
-encrypted backup file format, direct ESC/POS printing from the browser.
+list, one database per tenant on a shared hosted server, encrypted backup file
+format, direct ESC/POS printing from the browser.
 
 ## Taking it to another PC
 
@@ -80,6 +112,16 @@ encrypted backup file format, direct ESC/POS printing from the browser.
 
 Change `device_code` in the settings table if the new PC is a second till, so bill
 numbers cannot collide. (The Admin screen does not show this field yet.)
+
+## Tenants on this PC
+
+This PC runs one tenant: the shop in the `data/` folder. The super admin can make
+more tenants in **Tenants**, but a new tenant record only proves the setup. To give
+a new tenant its own live data you need the hosted server (phase 2). On this PC,
+all shop users read and write the same `data/pos.db`.
+
+The local tenant is `T-0001`. If you suspend it, the shop apps close for all staff.
+Set it back to **Active** in the platform console to open them again.
 
 ## The cloud plan (phase 2)
 
@@ -103,11 +145,12 @@ browser cache the screens while offline. Nothing in the current code blocks this
 
 ```
 server.js            HTTP server, login session, static files, /api routes
-src/api.js           all API routes (inventory, selling, returns, reports)
-src/db.js            schema, seed data, settings, stock ledger, op log
+src/api.js           shop API routes (inventory, selling, returns, reports)
+src/platform.js      platform API (tenants, apps, custom fields)
+src/db.js            schema, seed data, tenants, settings, stock ledger, op log
 src/util.js          ids, PIN hashing, money, cost code, TOTP, CSV
-public/index.html    the app screens
-public/app.js        screen logic
+public/index.html    the rail, the work column and the detail column
+public/app.js        screen logic for every app
 public/receipt.html  printable 60 mm receipt
 scripts/smoke.js     end-to-end test of the main flow
 scripts/backup.js    database backup

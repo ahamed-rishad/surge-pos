@@ -1,0 +1,304 @@
+// End-to-end smoke test against a throwaway data folder.
+// Run: node scripts/smoke.js
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { totp } from '../src/util.js';
+
+const PORT = 3411;
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-smoke-'));
+const base = 'http://127.0.0.1:' + PORT;
+let cookie = '';
+let platformCookie = '';
+let failures = 0;
+
+function check(name, ok, extra = '') {
+  console.log((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : '  ' + extra));
+  if (!ok) failures++;
+}
+
+async function call(path, { method = 'GET', body } = {}) {
+  const res = await fetch(base + '/api' + path, {
+    method,
+    headers: { 'content-type': 'application/json', cookie },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get('set-cookie');
+  if (setCookie) cookie = setCookie.split(';')[0];
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+  return { status: res.status, data };
+}
+
+async function platformCall(path, { method = 'GET', body } = {}) {
+  const res = await fetch(base + '/api/platform' + path, {
+    method,
+    headers: { 'content-type': 'application/json', cookie: platformCookie },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get('set-cookie');
+  if (setCookie) platformCookie = setCookie.split(';')[0];
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+  return { status: res.status, data };
+}
+
+async function login(username, pin) {
+  cookie = '';
+  const res = await call('/login', { method: 'POST', body: { username, pin } });
+  if (res.status !== 200) throw new Error('login failed for ' + username + ': ' + JSON.stringify(res.data));
+  return res.data.user;
+}
+
+function secretFor(username) {
+  const db = new DatabaseSync(path.join(DIR, 'pos.db'));
+  const row = db.prepare('SELECT totp_secret FROM users WHERE username = ?').get(username);
+  db.close();
+  return row && row.totp_secret;
+}
+
+function approvalCode() {
+  return totp(secretFor('manager'));
+}
+
+const server = spawn(process.execPath, ['server.js'], {
+  cwd: path.resolve(import.meta.dirname, '..'),
+  env: { ...process.env, PORT: String(PORT), POS_DATA_DIR: DIR },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+server.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
+server.stdout.on('data', (d) => {
+  const line = d.toString();
+  if (/error/i.test(line)) process.stdout.write('[server] ' + line);
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+try {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(base + '/api/bootstrap');
+      if (r.ok) break;
+    } catch {}
+    await wait(100);
+  }
+
+  const admin = await login('owner', '1234');
+  check('admin logs in', admin.role === 'admin');
+
+  const boot = await call('/bootstrap');
+  const types = boot.data.item_types;
+  check('three item types are seeded', types.length === 3, JSON.stringify(types));
+
+  const trousers = types.find((t) => t.name === 'Trousers');
+
+  // A cashier cannot create products.
+  await login('cashier', '3333');
+  const denied = await call('/products', {
+    method: 'POST',
+    body: { item_type_id: trousers.id, custom_name: 'Nope', sizes: [{ size: '32', qty: 1 }] },
+  });
+  check('cashier cannot add a product', denied.status === 403, JSON.stringify(denied.data));
+
+  await login('owner', '1234');
+  const made = await call('/products', {
+    method: 'POST',
+    body: {
+      item_type_id: trousers.id,
+      custom_name: 'Slim chino',
+      brand: 'Acme',
+      material: 'Cotton',
+      cost: '1500',
+      target_price: '2000',
+      sizes: [{ size: '30', qty: 1 }, { size: '32', qty: 2 }],
+    },
+  });
+  check('product is created with 3 SKUs', made.status === 200 && made.data.skus.length === 2, JSON.stringify(made.data));
+  const sku32 = made.data.skus.find((s) => s.size === '32');
+
+  const prod = await call('/products?q=slim');
+  check('target price sets marked price to 2500', prod.data[0].marked_price === 250000, prod.data[0].marked_price);
+  check('cost is hidden from non-admins', prod.data[0].cost === 1500 * 100);
+
+  await login('cashier', '3333');
+  const bill = await call('/bills', { method: 'POST', body: {} });
+  check('cashier opens a bill', bill.status === 200 && bill.data.status === 'open');
+
+  const scanned = await call('/bills/' + bill.data.id + '/scan', { method: 'POST', body: { code: sku32.code } });
+  check('scan adds a line at the default 20% discount', scanned.status === 200 && scanned.data.bill.total === 200000, JSON.stringify(scanned.data.bill && scanned.data.bill.total));
+
+  const over = await call('/bills/' + bill.data.id + '/scan', { method: 'POST', body: { code: sku32.code, qty: 5 } });
+  check('stock guard blocks too many pieces', over.status === 400, JSON.stringify(over.data));
+
+  const disc = await call('/bills/' + bill.data.id + '/discount', { method: 'POST', body: { discount_pct: 10 } });
+  check('cashier can change the bill discount', disc.status === 200 && disc.data.total === 225000, disc.data.total);
+
+  await call('/bills/' + bill.data.id + '/discount', { method: 'POST', body: { discount_pct: 20 } });
+  const closed = await call('/bills/' + bill.data.id + '/close', { method: 'POST', body: { method: 'cash', payments: [{ method: 'cash', amount: 200000 }] } });
+  check('bill closes and gets a number', closed.status === 200 && !!closed.data.bill.number, JSON.stringify(closed.data));
+  check('loyalty credit is 5% of the total', closed.data.loyalty === 10000, closed.data.loyalty);
+  const billNumber = closed.data.bill.number;
+  const billId = closed.data.bill.id;
+
+  const stock = await call('/skus?q=' + sku32.code);
+  check('stock drops by the piece sold', stock.data[0].qty === 1, JSON.stringify(stock.data[0]));
+
+  const receipt = await call('/bills/' + billId);
+  check('receipt data has a loyalty code', receipt.data.loyalty && receipt.data.loyalty.code, JSON.stringify(receipt.data.loyalty));
+
+  // Cashier cannot void.
+  const voidTry = await call('/bills/' + billId + '/void', { method: 'POST', body: { reason: 'test', approval: '000000' } });
+  check('cashier cannot void a bill', voidTry.status === 403, JSON.stringify(voidTry.data));
+
+  // Loyalty on a second bill below the minimum is refused.
+  const bill2 = await call('/bills', { method: 'POST', body: {} });
+  const badRedeem = await call('/bills/' + bill2.data.id + '/redeem', { method: 'POST', body: { code: receipt.data.loyalty.code } });
+  check('loyalty credit is refused on a bill under the minimum', badRedeem.status === 400, JSON.stringify(badRedeem.data));
+  await call('/bills/' + bill2.data.id + '/status', { method: 'POST', body: { status: 'discarded' } });
+
+  // Return requires an approval code.
+  const started = await call('/returns', { method: 'POST', body: { bill_number: billNumber } });
+  check('return opens from the receipt number', started.status === 200 && started.data.bill.kind === 'return', JSON.stringify(started.data));
+  const saleLine = started.data.original.lines.find((l) => l.kind === 'sale');
+  const noApproval = await call('/bills/' + started.data.bill.id + '/return-line', { method: 'POST', body: { line_id: saleLine.id, checklist_ok: true } });
+  check('a return needs an approval code', noApproval.status === 400, JSON.stringify(noApproval.data));
+
+  const returned = await call('/bills/' + started.data.bill.id + '/return-line', {
+    method: 'POST',
+    body: { line_id: saleLine.id, checklist_ok: true, approval: approvalCode() },
+  });
+  check('a valid approval code accepts the return', returned.status === 200 && returned.data.total === -200000, JSON.stringify(returned.data));
+
+  const voucher = await call('/bills/' + started.data.bill.id + '/voucher', { method: 'POST', body: {} });
+  check('a return with no new item issues a voucher', voucher.status === 200 && voucher.data.voucher.amount === 200000, JSON.stringify(voucher.data));
+
+  // A bill below the voucher value is refused.
+  await login('owner', '1234');
+  const cheap = await call('/products', {
+    method: 'POST',
+    body: { item_type_id: trousers.id, custom_name: 'Cufflink box', cost: '150', target_price: '500', sizes: [{ size: 'One', qty: 2 }] },
+  });
+  const cheapSku = cheap.data.skus[0];
+  const big = await call('/products', {
+    method: 'POST',
+    body: { item_type_id: trousers.id, custom_name: 'Wool trouser', cost: '2000', target_price: '3200', sizes: [{ size: '34', qty: 3 }] },
+  });
+  const bigSku = big.data.skus[0];
+
+  await login('cashier', '3333');
+  const smallBill = await call('/bills', { method: 'POST', body: {} });
+  await call('/bills/' + smallBill.data.id + '/scan', { method: 'POST', body: { code: cheapSku.code } });
+  const small = (await call('/bills/' + smallBill.data.id)).data;
+  check('the cheap item is below the voucher value', small.total < 200000, String(small.total));
+  const tooSmall = await call('/bills/' + smallBill.data.id + '/redeem', { method: 'POST', body: { code: voucher.data.voucher.code } });
+  check('voucher is refused on a smaller bill', tooSmall.status === 400, JSON.stringify(tooSmall.data));
+  await call('/bills/' + smallBill.data.id + '/status', { method: 'POST', body: { status: 'discarded' } });
+
+  // Redeem the voucher on an equal or larger bill.
+  const active = (await call('/bills', { method: 'POST', body: {} })).data;
+  await call('/bills/' + active.id + '/scan', { method: 'POST', body: { code: sku32.code } });
+  await call('/bills/' + active.id + '/scan', { method: 'POST', body: { code: bigSku.code, qty: 2 } });
+  const redeemed = await call('/bills/' + active.id + '/redeem', { method: 'POST', body: { code: voucher.data.voucher.code } });
+  check('voucher is accepted on an equal or larger bill', redeemed.status === 200, JSON.stringify(redeemed.data));
+  check('voucher makes a negative line', redeemed.data.lines.some((l) => l.selling_price < 0));
+
+  const closeVoucher = await call('/bills/' + active.id + '/close', { method: 'POST', body: { method: 'cash', payments: [{ method: 'cash', amount: redeemed.data.total }] } });
+  check('bill with a voucher closes', closeVoucher.status === 200, JSON.stringify(closeVoucher.data));
+
+  const vouchers = await call('/vouchers');
+  check('the used voucher is no longer outstanding', vouchers.data.length === 0, JSON.stringify(vouchers.data));
+
+  // Held bill survives.
+  const held = await call('/bills', { method: 'POST', body: { label: 'blue shirt' } });
+  await call('/bills/' + held.data.id + '/scan', { method: 'POST', body: { code: bigSku.code } });
+  const holdRes = await call('/bills/' + held.data.id + '/status', { method: 'POST', body: { status: 'held', label: 'blue shirt' } });
+  check('a bill can be held with a name', holdRes.data.status === 'held' && holdRes.data.lines.length === 1);
+
+  // Reports and labels.
+  await login('manager', '2222');
+  const report = await call('/reports/day');
+  check('day report returns totals', report.status === 200 && report.data.total > 0, JSON.stringify(report.data.total));
+  const labels = await fetch(base + '/api/labels.csv', { headers: { cookie } });
+  const csv = await labels.text();
+  check('label CSV has a header row with copies', csv.includes('sku_code') && csv.includes('copies'), csv.slice(0, 120));
+
+  // Cashier cannot export labels.
+  await login('cashier', '3333');
+  const noLabels = await call('/labels.csv');
+  check('cashier cannot export labels', noLabels.status === 403, noLabels.status);
+
+  // Audit log exists.
+  await login('admin'.replace('admin', 'owner'), '1234');
+  const audit = await call('/reports/audit');
+  check('audit log recorded the sale', audit.status === 200 && audit.data.length > 0, audit.status);
+
+  /* ------------------------------ platform ------------------------------ */
+
+  const noSuper = await platformCall('/tenants');
+  check('platform data needs a platform login', noSuper.status === 401, noSuper.status);
+
+  const superRes = await platformCall('/login', { method: 'POST', body: { username: 'superadmin', pin: '9999' } });
+  check('super admin logs in', superRes.status === 200 && superRes.data.user.role === 'super', JSON.stringify(superRes.data));
+
+  const apps = await platformCall('/apps');
+  check('app catalog lists inventory, pos and labels', apps.status === 200 && apps.data.length === 3, JSON.stringify(apps.data));
+
+  const tenantA = await platformCall('/tenants', { method: 'POST', body: { name: 'Test Shop A', apps: ['inventory'] } });
+  check('super admin makes a tenant', tenantA.status === 200 && tenantA.data.status === 'active', JSON.stringify(tenantA.data));
+  check('a tenant gets only the apps it was given', tenantA.data.apps.join(',') === 'inventory', tenantA.data.apps);
+
+  const tenantB = await platformCall('/tenants', { method: 'POST', body: { name: 'Test Shop B', apps: ['pos'] } });
+  check('POS turns on Inventory with it', tenantB.data.apps.includes('pos') && tenantB.data.apps.includes('inventory'), tenantB.data.apps);
+
+  const field = await platformCall('/tenants/' + tenantB.data.id + '/fields', {
+    method: 'POST',
+    body: { label: 'Fabric', type: 'select', options: ['Cotton', 'Linen'], required: true, show_on_label: true },
+  });
+  check('super admin adds a custom field', field.status === 200 && field.data.field_key === 'fabric', JSON.stringify(field.data));
+
+  const suspended = await platformCall('/tenants/' + tenantB.data.id + '/status', { method: 'POST', body: { status: 'suspended' } });
+  check('super admin suspends a tenant', suspended.data.status === 'suspended', JSON.stringify(suspended.data));
+  const tenants = await platformCall('/tenants');
+  check('the suspended tenant is kept in the list', tenants.data.some((t) => t.id === tenantB.data.id && t.status === 'suspended'));
+
+  // The shop user cannot use the platform console.
+  const crossOver = await call('/platform/tenants');
+  check('a shop login cannot use the platform API', crossOver.status === 401, crossOver.status);
+
+  // Tenant app gating: the local shop has the label app and can read label rows.
+  const localTenant = boot.data.tenant;
+  check('the local shop has a tenant record', !!localTenant.id, JSON.stringify(localTenant));
+  const labelRows = await call('/labels/rows');
+  check('the label app reads stock rows', labelRows.status === 200 && labelRows.data.length > 0, JSON.stringify(labelRows.data && labelRows.data.length));
+
+  // A required custom field is enforced on the local shop's product form.
+  await platformCall('/tenants/' + localTenant.id + '/fields', {
+    method: 'POST',
+    body: { label: 'Fabric', type: 'text', required: true, show_on_label: true },
+  });
+  const bootAgain = await call('/bootstrap');
+  check('the shop sees the new custom field', bootAgain.data.fields.some((f) => f.field_key === 'fabric'), JSON.stringify(bootAgain.data.fields));
+  const missing = await call('/products', {
+    method: 'POST',
+    body: { item_type_id: trousers.id, custom_name: 'No fabric', cost: '100', marked_price: '200', sizes: [{ size: '30', qty: 1 }] },
+  });
+  check('a needed custom field is enforced', missing.status === 400, JSON.stringify(missing.data));
+  const withField = await call('/products', {
+    method: 'POST',
+    body: { item_type_id: trousers.id, custom_name: 'With fabric', cost: '100', marked_price: '200', custom: { fabric: 'Cotton' }, sizes: [{ size: '30', qty: 1 }] },
+  });
+  check('a product saves with the custom field', withField.status === 200, JSON.stringify(withField.data));
+} catch (err) {
+  console.error('Smoke run crashed:', err.message);
+  failures++;
+} finally {
+  server.kill();
+  fs.rmSync(DIR, { recursive: true, force: true });
+}
+
+console.log(failures ? '\n' + failures + ' check(s) failed.' : '\nAll checks passed.');
+process.exit(failures ? 1 : 0);

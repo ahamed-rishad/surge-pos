@@ -1,0 +1,15 @@
+{
+  "name": "shop-pos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first POS and stock platform for a small menswear shop",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "smoke": "node scripts/smoke.js"
+  }
+}

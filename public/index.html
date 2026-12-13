@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shop Suite</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style id="page-style"></style>
+  </head>
+  <body>
+    <div id="login" class="login hidden">
+      <form id="login-form" class="login-card">
+        <h1>Shop Suite</h1>
+        <p class="muted">Log in with your username and PIN.</p>
+        <label>Username <input name="username" autocomplete="username" required /></label>
+        <label>PIN <input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required /></label>
+        <button class="primary" type="submit">Log in</button>
+        <p id="login-error" class="error"></p>
+        <p class="muted small">Shop staff use the shop login. The platform owner uses the super admin login.</p>
+      </form>
+    </div>
+
+    <div id="shell" class="shell hidden">
+      <aside class="rail" id="rail">
+        <div class="rail-top">
+          <button id="rail-toggle" class="rail-toggle" title="Show or hide the app names">☰</button>
+          <div class="rail-brand">
+            <strong id="rail-title">Shop Suite</strong>
+            <span class="muted small" id="rail-sub"></span>
+          </div>
+        </div>
+        <nav class="rail-nav" id="app-nav"></nav>
+        <div class="rail-foot">
+          <button id="profile-btn" class="rail-btn"><span class="ico">◯</span><span class="lbl">My profile</span></button>
+          <button id="logout" class="rail-btn"><span class="ico">⏻</span><span class="lbl">Log out</span></button>
+        </div>
+      </aside>
+
+      <main class="work" id="work">
+        <!-- SELL -->
+        <section class="view" id="view-pos">
+          <div class="view-head">
+            <div>
+              <h1>Sell</h1>
+              <p class="muted small" id="pos-sub">Scan an item to start a bill.</p>
+            </div>
+            <span class="pill" id="pos-device"></span>
+          </div>
+
+          <div class="panel">
+            <div class="scan-row">
+              <input id="scan" class="scan" placeholder="Scan a barcode or type a SKU code, then press Enter" />
+              <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
+              <button id="scan-add" class="primary">Add</button>
+            </div>
+
+            <div class="bill-head">
+              <div class="bill-title">
+                <strong id="bill-label">New bill</strong>
+                <span class="muted small" id="bill-kind"></span>
+              </div>
+              <div class="bill-actions">
+                <label class="inline">Discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
+                <button id="bill-hold" class="ghost">Hold</button>
+                <button id="bill-clear" class="ghost danger-text">Discard</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="lines">
+                <thead>
+                  <tr><th>Item</th><th class="num">Marked</th><th class="num">Disc %</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr>
+                </thead>
+                <tbody id="bill-lines"></tbody>
+              </table>
+            </div>
+            <p id="sell-msg" class="msg"></p>
+          </div>
+        </section>
+
+        <!-- INVENTORY -->
+        <section class="view" id="view-inventory">
+          <div class="view-head">
+            <div>
+              <h1>Inventory</h1>
+              <p class="muted small">Products, sizes and stock. Pick a row to see its detail.</p>
+            </div>
+            <span class="pill" id="inv-count"></span>
+          </div>
+
+          <div class="panel">
+            <div class="row between">
+              <input id="stock-search" placeholder="Search name, brand, size or code" />
+              <button id="stock-refresh" class="ghost">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table class="list">
+                <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th></th></tr></thead>
+                <tbody id="stock-table"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="row between"><h2>Add a product</h2><span class="muted small">Stock is added in the size grid.</span></div>
+            <form id="product-form" class="form">
+              <div class="grid2">
+                <label>Item type <select name="item_type_id" id="product-type" required></select></label>
+                <label>Name <input name="custom_name" placeholder="e.g. Slim fit chino" required /></label>
+                <label>Brand <input name="brand" /></label>
+                <label>Material <input name="material" /></label>
+                <label>Country of origin <input name="origin" /></label>
+                <label>Supplier (optional) <input name="supplier" /></label>
+                <label>Cost (Rs.) <input name="cost" inputmode="decimal" placeholder="1500" /></label>
+                <label>Target price (Rs.) <input name="target_price" inputmode="decimal" placeholder="2000" /></label>
+                <label>Marked price (Rs.) <input name="marked_price" inputmode="decimal" placeholder="2500" readonly /></label>
+              </div>
+              <div id="custom-fields" class="grid2"></div>
+              <div>
+                <span class="muted small">Pieces received for each size</span>
+                <div id="size-grid" class="size-grid"></div>
+              </div>
+              <button class="primary" type="submit">Save product and stock</button>
+            </form>
+            <p id="product-msg" class="msg"></p>
+          </div>
+
+          <div class="panel">
+            <h2>Import opening stock (CSV)</h2>
+            <p class="muted small">Columns: item_type, custom_name, size, quantity, cost, marked_price, sku_code (optional).</p>
+            <div class="row">
+              <input id="csv-file" type="file" accept=".csv,text/csv" />
+              <button id="csv-import" class="ghost">Import</button>
+            </div>
+            <p id="csv-msg" class="msg"></p>
+          </div>
+        </section>
+
+        <!-- LABELS -->
+        <section class="view" id="view-labels">
+          <div class="view-head">
+            <div>
+              <h1>Labels</h1>
+              <p class="muted small">Read a CSV, set the label size, then print a sheet on any printer.</p>
+            </div>
+            <span class="pill" id="label-count"></span>
+          </div>
+
+          <div class="panel">
+            <h2>1. Load data</h2>
+            <div class="row wrap">
+              <input id="label-file" type="file" accept=".csv,text/csv" />
+              <button id="label-load-stock" class="ghost">Load from stock</button>
+              <button id="labels-export" class="ghost">Download labels.csv</button>
+            </div>
+            <p class="muted small">The CSV header names are matched: sku_code, custom_name, item_type, material, size, country_of_origin, marked_price, cost_code, copies.</p>
+            <p id="label-msg" class="msg"></p>
+          </div>
+
+          <div class="panel">
+            <h2>2. Label and paper</h2>
+            <div class="grid2">
+              <label>Label width (in) <input id="lbl-w" type="number" step="0.1" min="0.5" value="2" /></label>
+              <label>Label height (in) <input id="lbl-h" type="number" step="0.1" min="0.5" value="2" /></label>
+              <label>Paper <select id="lbl-paper"></select></label>
+              <label>Paper width (mm) <input id="lbl-paper-w" type="number" min="20" value="210" /></label>
+              <label>Paper height (mm) <input id="lbl-paper-h" type="number" min="20" value="297" /></label>
+              <label>Page margin (mm) <input id="lbl-margin" type="number" min="0" value="8" /></label>
+              <label>Gap between labels (mm) <input id="lbl-gap" type="number" min="0" value="2" /></label>
+              <label>Columns <input id="lbl-cols" type="number" min="0" value="0" title="0 fits as many as the paper allows" /></label>
+              <label>Font scale <input id="lbl-font" type="number" step="0.1" min="0.5" max="3" value="1" /></label>
+              <label class="check"><input id="lbl-barcode" type="checkbox" checked /> Show barcode</label>
+              <label class="check"><input id="lbl-rotate" type="checkbox" /> Turn labels sideways</label>
+            </div>
+            <p class="muted small" id="lbl-fit"></p>
+          </div>
+
+          <div class="panel">
+            <h2>3. What prints</h2>
+            <div id="label-fields" class="grid2"></div>
+          </div>
+        </section>
+
+        <!-- REPORTS -->
+        <section class="view" id="view-reports">
+          <div class="view-head">
+            <div><h1>Reports</h1><p class="muted small">Money and stock for the shop on this PC.</p></div>
+            <div class="row"><input id="report-date" type="date" /><button id="report-run" class="ghost">Run</button></div>
+          </div>
+          <div class="panel">
+            <div class="cards" id="report-cards"></div>
+            <table class="list">
+              <thead><tr><th>Item type</th><th class="num">Pieces</th><th class="num">Revenue</th></tr></thead>
+              <tbody id="report-types"></tbody>
+            </table>
+          </div>
+          <div class="panel">
+            <div class="row between"><h2>Audit log</h2><button id="audit-refresh" class="ghost">Refresh</button></div>
+            <table class="list">
+              <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead>
+              <tbody id="audit-table"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ADMIN -->
+        <section class="view" id="view-admin">
+          <div class="view-head">
+            <div><h1>Shop settings</h1><p class="muted small">Rules, users and item types for this shop.</p></div>
+            <span class="pill" id="admin-role"></span>
+          </div>
+          <div class="panel">
+            <h2>Shop settings</h2>
+            <form id="settings-form" class="form">
+              <div class="grid2">
+                <label>Business name <input name="business_name" /></label>
+                <label>Phone <input name="phone" /></label>
+                <label>Address <input name="address" /></label>
+                <label>Default discount % <input name="default_discount" type="number" step="0.5" /></label>
+                <label>Loyalty % <input name="loyalty_pct" type="number" step="0.5" /></label>
+                <label>Loyalty minimum (Rs.) <input name="loyalty_min" type="number" /></label>
+                <label>Exchange days <input name="exchange_days" type="number" /></label>
+                <label>Cost cipher (10 letters) <input name="cost_cipher" maxlength="10" /></label>
+              </div>
+              <label>Receipt footer <input name="receipt_footer" /></label>
+              <button class="primary" type="submit">Save settings</button>
+            </form>
+            <p id="settings-msg" class="msg"></p>
+          </div>
+          <div class="panel">
+            <h2>Users</h2>
+            <table class="list" id="users-table"><thead><tr><th>Name</th><th>Role</th><th>Approver</th><th></th></tr></thead><tbody></tbody></table>
+          </div>
+          <div class="panel">
+            <h2>Item types</h2>
+            <div id="types-list" class="types-list"></div>
+            <form id="type-form" class="form">
+              <div class="grid2">
+                <label>Name <input name="name" required /></label>
+                <label>Sizes, comma separated <input name="sizes" placeholder="S,M,L,XL" required /></label>
+              </div>
+              <label class="check"><input type="checkbox" name="exchangeable" checked /> Exchangeable</label>
+              <button class="ghost" type="submit">Add item type</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- PLATFORM -->
+        <section class="view" id="view-platform">
+          <div class="view-head">
+            <div><h1>Tenants</h1><p class="muted small">Make an instance, choose its apps, and control its fields.</p></div>
+            <button id="tenant-new" class="primary">New tenant</button>
+          </div>
+          <div class="panel">
+            <div class="table-wrap">
+              <table class="list">
+                <thead><tr><th>Business</th><th>Code</th><th>Apps</th><th>Status</th><th></th></tr></thead>
+                <tbody id="tenant-table"></tbody>
+              </table>
+            </div>
+            <p id="tenant-msg" class="msg"></p>
+          </div>
+        </section>
+      </main>
+
+      <aside class="detail" id="detail"></aside>
+    </div>
+
+    <dialog id="profile-dialog" class="dialog">
+      <form method="dialog" class="dialog-head"><h2>My profile</h2><button class="ghost">Close</button></form>
+      <form id="profile-form" class="form">
+        <label>Name <input name="name" required /></label>
+        <button class="primary" type="submit">Save name</button>
+      </form>
+      <p id="profile-msg" class="msg"></p>
+      <hr />
+      <form id="password-form" class="form">
+        <label>Current PIN <input name="current_pin" type="password" inputmode="numeric" required /></label>
+        <label>New PIN <input name="pin" type="password" inputmode="numeric" required /></label>
+        <button class="ghost" type="submit">Change PIN</button>
+      </form>
+      <p id="password-msg" class="msg"></p>
+    </dialog>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="print-root"></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
