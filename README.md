@@ -1,5 +1,11 @@
 # Shop Suite — local first
 
+Version 0.4. The Inventory app now has a tabs bar (Products, Add stock, Import stock).
+Stock is added as a stock: one product, its sizes and the pieces. Only sizes with
+pieces make a stock record. Item codes are sequential numbers and are also the SKU
+primary key. Stock changes use a pop-up, and the Sell screen title is set per tenant
+by the super admin.
+
 Version 0.3. The Sell page now has four tabs (Sell, Returns, Exchanges, Held bills).
 It shows change due before the bill closes, takes cash and card on one bill, lets any
 user change the price of a line for that bill only, searches items by name or code,

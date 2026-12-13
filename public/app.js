@@ -23,6 +23,7 @@ const state = {
   editTenant: null,
   platformApps: [],
   view: '',
+  invTab: 'products',
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -147,6 +148,7 @@ function startTenant(data) {
   $('#shell').classList.remove('hidden');
   $('#rail-title').textContent = 'Shop Suite';
   $('#rail-sub').textContent = (state.tenant?.name || 'Shop') + (state.tenant?.code ? ' · ' + state.tenant.code : '');
+  setPosTitle();
   buildRail();
   fillTypes();
   renderCustomFields();
@@ -154,6 +156,14 @@ function startTenant(data) {
   $('#bill-discount').value = state.settings.default_discount || 20;
   const first = state.apps.includes('pos') ? 'pos' : state.apps.includes('inventory') ? 'inventory' : state.apps.includes('labels') ? 'labels' : 'reports';
   showView(first);
+}
+
+// The super admin sets this title for the tenant. The default is used when empty.
+function setPosTitle() {
+  const title = String(state.tenant?.pos_title || '').trim() || 'Surge Point of Sales';
+  const el = $('#pos-title');
+  if (el) el.textContent = title;
+  document.title = title;
 }
 
 function startPlatform(user) {
@@ -208,6 +218,7 @@ function showView(key) {
   if (key === 'inventory') {
     renderInventoryDetail();
     loadStock($('#stock-search')?.value || '');
+    showInvTab(state.invTab || 'products');
   }
   if (key === 'labels') {
     renderLabelsDetail();
@@ -1187,6 +1198,14 @@ function renderInventoryDetail() {
     })
     .filter(Boolean)
     .join('');
+  const typeSizes = state.types.find((t) => t.id === row.item_type_id)?.sizes || [];
+  const siblings = state.stockRows.filter((r) => r.product_id === row.product_id);
+  const variantChips = (typeSizes.length ? typeSizes : [row.size])
+    .map((size) => {
+      const hit = siblings.find((r) => r.size === size);
+      return `<button class="ghost size-chip" data-id="${hit ? esc(hit.id) : ''}" data-size="${esc(size)}">${esc(size)} · ${hit ? hit.qty : '—'}</button>`;
+    })
+    .join('');
   const moves = state.selectedMoves
     .slice(0, 8)
     .map(
@@ -1205,8 +1224,12 @@ function renderInventoryDetail() {
         <div><span class="muted small">Brand</span><br>${esc(row.brand || '—')}</div>
       </div>
       ${customRows ? '<hr><div class="grid2" style="gap:8px">' + customRows + '</div>' : ''}
+      <div style="margin-top:12px">
+        <h3>Sizes</h3>
+        <p class="muted small">Press a size to set its stock. A dash means no stock entry yet.</p>
+        <div class="row wrap">${variantChips}</div>
+      </div>
       <div class="row" style="margin-top:12px"><button id="adjust-btn" class="ghost">Adjust stock</button></div>
-      <p id="adjust-msg" class="msg"></p>
     </div>
     <div class="panel detail-panel">
       <h3>Last stock moves</h3>
@@ -1214,7 +1237,15 @@ function renderInventoryDetail() {
         ${moves || '<tr><td colspan="3" class="muted">No moves yet.</td></tr>'}
       </tbody></table>
     </div>`;
-  $('#adjust-btn')?.addEventListener('click', adjustStock);
+  $('#adjust-btn')?.addEventListener('click', () => adjustStock());
+  $$('#detail .size-chip').forEach((b) =>
+    b.addEventListener('click', () => {
+      const hit = state.stockRows.find((r) => r.id === b.dataset.id);
+      adjustStock(
+        hit || { product_id: row.product_id, size: b.dataset.size, qty: 0, custom_name: row.custom_name }
+      );
+    })
+  );
 }
 
 function inventoryCustomFieldsPanel() {
@@ -1269,22 +1300,58 @@ async function selectStock(id) {
   renderInventoryDetail();
 }
 
-async function adjustStock() {
-  const row = state.selectedStock;
-  if (!row) return;
-  const qty = window.prompt('Change quantity for ' + row.custom_name + ' ' + row.size + ' (use -1 to take one out):');
-  if (!qty) return;
-  const reason = window.prompt('Reason: damaged, lost, theft, found or correction', 'correction');
-  if (!reason) return;
+const STOCK_REASONS = ['correction', 'received', 'damaged', 'lost', 'theft', 'found'];
+
+// Stock is changed in a pop-up. The typed number becomes the new stock.
+async function adjustStock(row) {
+  const target = row || state.selectedStock;
+  if (!target) return;
+  const values = await openAsk({
+    title: 'Adjust stock',
+    html: `
+      <p class="muted small">${esc(target.custom_name || '')}${target.size ? ' · ' + esc(target.size) : ''} · <span class="mono">${esc(target.code || 'new code')}</span></p>
+      <label>Pieces in stock now <input data-field="set_qty" type="number" min="0" step="1" value="${Number(target.qty) || 0}" /></label>
+      <label>Reason <select data-field="reason">${STOCK_REASONS.map((r) => `<option value="${r}">${r}</option>`).join('')}</select></label>
+      <label>Note <input data-field="note" placeholder="Optional" /></label>
+      <p class="muted small">The number you type becomes the new stock. The old value stays in the stock ledger.</p>`,
+    okText: 'Save stock',
+    validate: (v) => {
+      const n = Number(v.set_qty);
+      if (String(v.set_qty).trim() === '' || !Number.isFinite(n) || n < 0) return 'Enter a quantity of 0 or more.';
+      if (!Number.isInteger(n)) return 'Use whole pieces only.';
+      return '';
+    },
+  });
+  if (!values) return;
   try {
-    await api('/stock/adjust', { body: { sku_id: row.id, qty: Number(qty), reason } });
-    toast('Stock changed.');
-    await loadStock($('#stock-search').value);
-    await selectStock(row.id);
+    const res = await api('/stock/adjust', {
+      body: {
+        sku_id: target.id || '',
+        product_id: target.product_id || '',
+        size: target.size || '',
+        set_qty: Number(values.set_qty),
+        reason: values.reason,
+        note: String(values.note || ''),
+      },
+    });
+    toast(res.changed ? 'Stock is now ' + res.qty + '.' : 'Stock did not change.');
+    await loadStock($('#stock-search')?.value || '');
+    await selectStock(res.sku.id);
   } catch (err) {
     toast(err.message, true);
   }
 }
+
+/* The inventory tabs. Products, Add stock and Import stock are separate screens. */
+function showInvTab(tab) {
+  state.invTab = tab;
+  $$('#inv-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.inv === tab));
+  ['products', 'add', 'import'].forEach((key) => $('#tab-inv-' + key)?.classList.toggle('hidden', key !== tab));
+  if (tab === 'products') loadStock($('#stock-search')?.value || '');
+  if (tab === 'add') setTimeout(() => $('#product-form')?.elements.custom_name?.focus(), 0);
+}
+
+$$('#inv-tabs .tab').forEach((b) => b.addEventListener('click', () => showInvTab(b.dataset.inv)));
 
 $('#stock-search')?.addEventListener('input', (e) => loadStock(e.target.value));
 $('#stock-refresh')?.addEventListener('click', () => loadStock($('#stock-search').value));
@@ -1331,7 +1398,17 @@ $('#product-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.target;
   const data = new FormData(form);
-  const sizes = $$('#size-grid input').map((i) => ({ size: i.dataset.size, qty: Number(i.value) || 0 }));
+  // Only sizes with pieces become stock. A size with 0 is just a variant of the item type.
+  const sizes = $$('#size-grid input')
+    .map((i) => ({ size: i.dataset.size, qty: Math.max(0, Math.round(Number(i.value) || 0)) }))
+    .filter((s) => s.qty > 0);
+  if (!sizes.length) {
+    showResult({
+      title: 'No pieces',
+      html: '<p>Type the pieces received for at least one size. A size with 0 pieces is not stock.</p>',
+    });
+    return;
+  }
   const custom = {};
   $$('#custom-fields [data-field]').forEach((el) => {
     custom[el.dataset.field] = el.value;
@@ -1350,17 +1427,23 @@ $('#product-form')?.addEventListener('submit', async (e) => {
     sizes,
   };
   try {
-    await api('/products', { body });
-    $('#product-msg').textContent = 'Product saved with ' + sizes.reduce((s, x) => s + x.qty, 0) + ' pieces.';
+    const res = await api('/products', { body });
+    const pieces = sizes.reduce((s, x) => s + x.qty, 0);
     form.reset();
     renderSizeGrid();
     renderCustomFields();
-    loadStock($('#stock-search').value);
     const { item_types } = await api('/bootstrap');
     state.types = item_types;
     fillTypes();
+    await loadStock('');
+    showInvTab('products');
+    showResult({
+      title: 'Stock saved',
+      html: `<p>${esc(body.custom_name)} is in stock with ${pieces} piece${pieces === 1 ? '' : 's'}.</p>
+        <p class="muted small">${res.skus.map((s) => esc(s.size) + ' · ' + esc(s.code) + ' · ' + s.qty + ' pc').join('<br>')}</p>`,
+    });
   } catch (err) {
-    $('#product-msg').textContent = err.message;
+    showResult({ title: 'Not saved', html: `<p>${esc(err.message)}</p>` });
   }
 });
 
@@ -1379,10 +1462,16 @@ $('#csv-import')?.addEventListener('click', async () => {
   const csv = await file.text();
   try {
     const res = await api('/stock/import', { body: { csv } });
-    $('#csv-msg').textContent = 'Products made: ' + res.created + ', pieces added: ' + res.added + (res.errors.length ? ', warnings: ' + res.errors.join(' | ') : '');
-    loadStock('');
+    $('#csv-msg').textContent = '';
+    await loadStock('');
+    showInvTab('products');
+    showResult({
+      title: 'Import done',
+      html: `<p>Sizes added: ${res.created}. Pieces added: ${res.added}.</p>
+        ${res.errors.length ? '<p class="muted small">' + res.errors.map(esc).join('<br>') + '</p>' : ''}`,
+    });
   } catch (err) {
-    $('#csv-msg').textContent = err.message;
+    showResult({ title: 'Import failed', html: `<p>${esc(err.message)}</p>` });
   }
 });
 
@@ -1820,10 +1909,15 @@ async function loadAdmin() {
       .join('');
     $$('.pin-btn').forEach((b) =>
       b.addEventListener('click', async () => {
-        const pin = window.prompt('New PIN for ' + b.dataset.name + ' (4 or more digits):');
-        if (!pin) return;
+        const values = await openAsk({
+          title: 'New PIN',
+          html: `<p class="muted small">${esc(b.dataset.name)}</p><label>New PIN<input data-field="pin" type="password" inputmode="numeric" /></label>`,
+          okText: 'Set PIN',
+          validate: (v) => (String(v.pin || '').trim().length < 4 ? 'The PIN needs 4 or more digits.' : ''),
+        });
+        if (!values) return;
         try {
-          await api('/users/' + b.dataset.id + '/pin', { body: { pin } });
+          await api('/users/' + b.dataset.id + '/pin', { body: { pin: String(values.pin).trim() } });
           toast('PIN changed.');
         } catch (err) {
           toast(err.message, true);
@@ -1920,6 +2014,8 @@ function tenantFormHtml(t) {
       <form id="tenant-form" class="form">
         <label>Business name <input name="name" value="${esc(t.name || '')}" required /></label>
         <label>Tenant code <input name="code" value="${esc(t.code || '')}" ${isNew ? '' : 'readonly'} placeholder="T-0002" /></label>
+        <label>Sell screen title <input name="pos_title" value="${esc((t.settings && t.settings.pos_title) || '')}" placeholder="Surge Point of Sales" /></label>
+        <p class="muted small">This title shows at the top of the Sell screen for this tenant. Leave it empty for the default.</p>
         <div class="grid2" style="gap:8px">
           <label>Contact name <input name="contact_name" value="${esc(t.contact_name || '')}" /></label>
           <label>Contact email <input name="contact_email" value="${esc(t.contact_email || '')}" /></label>
@@ -1997,7 +2093,12 @@ function renderPlatformDetail() {
   $('#tenant-form')?.addEventListener('submit', saveTenant);
   $$('.field-del').forEach((b) =>
     b.addEventListener('click', async () => {
-      if (!window.confirm('Remove this field? Values already saved stay in the products JSON.')) return;
+      const go = await openAsk({
+        title: 'Remove this field?',
+        html: '<p>Values already saved stay with the products.</p>',
+        okText: 'Remove field',
+      });
+      if (!go) return;
       try {
         await platformApi('/fields/' + b.dataset.id, { method: 'DELETE' });
         await refreshEditTenant();
@@ -2051,6 +2152,7 @@ async function saveTenant(e) {
     contact_email: data.get('contact_email'),
     contact_phone: data.get('contact_phone'),
     notes: data.get('notes'),
+    settings: { ...(state.editTenant?.settings || {}), pos_title: String(data.get('pos_title') || '').trim() },
     apps,
   };
   try {
@@ -2092,7 +2194,7 @@ async function addField(e) {
 }
 
 $('#tenant-new')?.addEventListener('click', () => {
-  state.editTenant = { name: '', code: '', contact_name: '', contact_email: '', contact_phone: '', notes: '', apps: ['inventory'], fields: [] };
+  state.editTenant = { name: '', code: '', contact_name: '', contact_email: '', contact_phone: '', notes: '', settings: {}, apps: ['inventory'], fields: [] };
   renderPlatformDetail();
   $('#tenant-form')?.elements.name.focus();
 });

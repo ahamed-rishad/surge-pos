@@ -33,7 +33,7 @@
         <div class="rail-foot">
           <button id="profile-btn" class="rail-btn"><span class="ico">◯</span><span class="lbl">My profile</span></button>
           <button id="logout" class="rail-btn"><span class="ico">⏻</span><span class="lbl">Log out</span></button>
-          <div class="rail-version">v0.3</div>
+          <div class="rail-version">v0.4</div>
         </div>
       </aside>
 
@@ -42,7 +42,7 @@
         <section class="view" id="view-pos">
           <div class="view-head">
             <div>
-              <h1>Surge Point of Sales</h1>
+              <h1 id="pos-title">Surge Point of Sales</h1>
               <p class="muted small" id="pos-sub">Scan an item to start a bill.</p>
             </div>
             <span class="pill" id="pos-device"></span>
@@ -115,56 +115,68 @@
           <div class="view-head">
             <div>
               <h1>Inventory</h1>
-              <p class="muted small">Products, sizes and stock. Pick a row to see its detail.</p>
+              <p class="muted small">Stock comes in as a product with sizes and pieces. Pick a row to see its detail.</p>
             </div>
             <span class="pill" id="inv-count"></span>
           </div>
 
-          <div class="panel">
-            <div class="row between">
-              <input id="stock-search" placeholder="Search name, brand, size or code" />
-              <button id="stock-refresh" class="ghost">Refresh</button>
-            </div>
-            <div class="table-wrap">
-              <table class="list">
-                <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th></th></tr></thead>
-                <tbody id="stock-table"></tbody>
-              </table>
+          <div class="tabs" id="inv-tabs">
+            <button class="tab active" data-inv="products">Products</button>
+            <button class="tab" data-inv="add">Add stock</button>
+            <button class="tab" data-inv="import">Import stock</button>
+          </div>
+
+          <div class="tab-panel" id="tab-inv-products">
+            <div class="panel">
+              <div class="row between">
+                <input id="stock-search" placeholder="Search name, brand, size or code" />
+                <button id="stock-refresh" class="ghost">Refresh</button>
+              </div>
+              <div class="table-wrap">
+                <table class="list">
+                  <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th></th></tr></thead>
+                  <tbody id="stock-table"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="panel">
-            <div class="row between"><h2>Add a product</h2><span class="muted small">Stock is added in the size grid.</span></div>
-            <form id="product-form" class="form">
-              <div class="grid2">
-                <label>Item type <select name="item_type_id" id="product-type" required></select></label>
-                <label>Name <input name="custom_name" placeholder="e.g. Slim fit chino" required /></label>
-                <label>Brand <input name="brand" /></label>
-                <label>Material <input name="material" /></label>
-                <label>Country of origin <input name="origin" /></label>
-                <label>Supplier (optional) <input name="supplier" /></label>
-                <label>Cost (Rs.) <input name="cost" inputmode="decimal" placeholder="1500" /></label>
-                <label>Target price (Rs.) <input name="target_price" inputmode="decimal" placeholder="2000" /></label>
-                <label>Marked price (Rs.) <input name="marked_price" inputmode="decimal" placeholder="2500" readonly /></label>
-              </div>
-              <div id="custom-fields" class="grid2"></div>
-              <div>
-                <span class="muted small">Pieces received for each size</span>
-                <div id="size-grid" class="size-grid"></div>
-              </div>
-              <button class="primary" type="submit">Save product and stock</button>
-            </form>
-            <p id="product-msg" class="msg"></p>
+          <div class="tab-panel hidden" id="tab-inv-add">
+            <div class="panel">
+              <div class="row between"><h2>Add stock</h2><span class="muted small">One product, its sizes and the pieces received.</span></div>
+              <p class="muted small">Fields marked * are needed. A size with 0 pieces is not added.</p>
+              <form id="product-form" class="form">
+                <div class="grid2">
+                  <label>Item type * <select name="item_type_id" id="product-type" required></select></label>
+                  <label>Name * <input name="custom_name" placeholder="e.g. Slim fit chino" required /></label>
+                  <label>Brand <input name="brand" /></label>
+                  <label>Material <input name="material" /></label>
+                  <label>Country of origin <input name="origin" /></label>
+                  <label>Supplier (optional) <input name="supplier" /></label>
+                  <label>Cost (Rs.) * <input name="cost" inputmode="decimal" placeholder="1500" required /></label>
+                  <label>Target price (Rs.) * <input name="target_price" inputmode="decimal" placeholder="2000" required /></label>
+                  <label>Marked price (Rs.) <input name="marked_price" inputmode="decimal" placeholder="2500" /></label>
+                </div>
+                <div id="custom-fields" class="grid2"></div>
+                <div>
+                  <span class="muted small">Pieces received for each size *</span>
+                  <div id="size-grid" class="size-grid"></div>
+                </div>
+                <button class="primary" type="submit">Save stock</button>
+              </form>
+            </div>
           </div>
 
-          <div class="panel">
-            <h2>Import opening stock (CSV)</h2>
-            <p class="muted small">Columns: item_type, custom_name, size, quantity, cost, marked_price, sku_code (optional).</p>
-            <div class="row">
-              <input id="csv-file" type="file" accept=".csv,text/csv" />
-              <button id="csv-import" class="ghost">Import</button>
+          <div class="tab-panel hidden" id="tab-inv-import">
+            <div class="panel">
+              <h2>Import stock (CSV)</h2>
+              <p class="muted small">Columns: item_type, custom_name, size, quantity, cost, marked_price, sku_code (optional). Each row adds one size with its pieces.</p>
+              <div class="row">
+                <input id="csv-file" type="file" accept=".csv,text/csv" />
+                <button id="csv-import" class="ghost">Import</button>
+              </div>
+              <p id="csv-msg" class="msg"></p>
             </div>
-            <p id="csv-msg" class="msg"></p>
           </div>
         </section>
 

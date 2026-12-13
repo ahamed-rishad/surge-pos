@@ -489,6 +489,20 @@ function seedPlatform() {
   }
 }
 
+// Item codes are sequential and the code is the SKU primary key.
+export function nextSkuCode() {
+  let n = Number(getSetting('sku_counter') || 100000) + 1;
+  for (let i = 0; i < 100000; i++) {
+    const code = String(n).padStart(6, '0');
+    if (!db.prepare('SELECT id FROM skus WHERE code = ?').get(code)) {
+      setSetting('sku_counter', String(n));
+      return code;
+    }
+    n++;
+  }
+  return randomCode(8);
+}
+
 export function skuCodeUnique() {
   for (let i = 0; i < 20; i++) {
     const code = randomCode(6);

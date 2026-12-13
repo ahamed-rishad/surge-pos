@@ -117,12 +117,41 @@ try {
       sizes: [{ size: '30', qty: 1 }, { size: '32', qty: 2 }],
     },
   });
-  check('product is created with 3 SKUs', made.status === 200 && made.data.skus.length === 2, JSON.stringify(made.data));
+  check('product is created with 2 stock sizes', made.status === 200 && made.data.skus.length === 2, JSON.stringify(made.data));
   const sku32 = made.data.skus.find((s) => s.size === '32');
+  check('codes are sequential and are the primary key', /^\d{6}$/.test(sku32.code) && sku32.id === sku32.code, JSON.stringify(sku32));
+
+  const zeroSizes = await call('/products', {
+    method: 'POST',
+    body: {
+      item_type_id: trousers.id,
+      custom_name: 'No pieces',
+      cost: '100',
+      marked_price: '200',
+      sizes: [{ size: '28', qty: 0 }, { size: '32', qty: 0 }],
+    },
+  });
+  check('a size with 0 pieces makes no stock', zeroSizes.status === 400, JSON.stringify(zeroSizes.data));
 
   const prod = await call('/products?q=slim');
   check('target price sets marked price to 2500', prod.data[0].marked_price === 250000, prod.data[0].marked_price);
   check('cost is hidden from non-admins', prod.data[0].cost === 1500 * 100);
+  check('the product has 2 sizes in stock', prod.data[0].skus.length === 2, JSON.stringify(prod.data[0].skus));
+
+  // A size with no stock yet gets its SKU when stock is added for it.
+  const addSize = await call('/stock/adjust', {
+    method: 'POST',
+    body: { product_id: prod.data[0].id, size: '34', set_qty: 3, reason: 'received' },
+  });
+  check('a new size gets a code only when it gets stock', addSize.status === 200 && addSize.data.qty === 3, JSON.stringify(addSize.data));
+  check('the new code is higher than the last code', Number(addSize.data.sku.code) > Number(sku32.code), addSize.data.sku.code);
+  const setStock = await call('/stock/adjust', {
+    method: 'POST',
+    body: { sku_id: addSize.data.sku.id, set_qty: 1, reason: 'theft', note: 'missing' },
+  });
+  check('stock adjust sets the new quantity', setStock.status === 200 && setStock.data.qty === 1, JSON.stringify(setStock.data));
+  const moves = await call('/stock/moves?sku_id=' + addSize.data.sku.id);
+  check('the ledger keeps both moves', moves.data.length === 2, JSON.stringify(moves.data));
 
   await login('cashier', '3333');
   const bill = await call('/bills', { method: 'POST', body: {} });
@@ -326,6 +355,16 @@ try {
     body: { item_type_id: trousers.id, custom_name: 'With fabric', cost: '100', marked_price: '200', custom: { fabric: 'Cotton' }, sizes: [{ size: '30', qty: 1 }] },
   });
   check('a product saves with the custom field', withField.status === 200, JSON.stringify(withField.data));
+
+  // The super admin sets the Sell screen title for this tenant.
+  const titled = await platformCall('/tenants/' + localTenant.id, {
+    method: 'PATCH',
+    body: { settings: { pos_title: 'Test Shop Sell' } },
+  });
+  check('the super admin saves a Sell title', titled.status === 200 && titled.data.settings.pos_title === 'Test Shop Sell', JSON.stringify(titled.data.settings));
+  await login('owner', '1234');
+  const titledBoot = await call('/bootstrap');
+  check('the shop reads the Sell title', titledBoot.data.tenant.pos_title === 'Test Shop Sell', JSON.stringify(titledBoot.data.tenant));
 } catch (err) {
   console.error('Smoke run crashed:', err.message);
   failures++;

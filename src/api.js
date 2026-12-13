@@ -10,7 +10,7 @@ import {
   getNumber,
   setSetting,
   deviceId,
-  skuCodeUnique,
+  nextSkuCode,
   DEFAULT_SETTINGS,
   tenantContext,
   tenantApps,
@@ -92,6 +92,14 @@ function publicUser(user) {
 // The shop on this PC. Every tenant-scoped call checks it.
 function shopContext() {
   return tenantContext();
+}
+
+function tenantSettings(tenant) {
+  try {
+    return JSON.parse((tenant && tenant.settings) || '{}') || {};
+  } catch {
+    return {};
+  }
 }
 
 function requireApp(key) {
@@ -259,7 +267,13 @@ export async function handleApi(req, res, url, body, user) {
       user: user ? publicUser(user) : null,
       scope: user ? 'tenant' : null,
       settings: settingsObject(),
-      tenant: { id: ctx.tenant.id, name: ctx.tenant.name, code: ctx.tenant.code, status: ctx.tenant.status },
+      tenant: {
+        id: ctx.tenant.id,
+        name: ctx.tenant.name,
+        code: ctx.tenant.code,
+        status: ctx.tenant.status,
+        pos_title: String(tenantSettings(ctx.tenant).pos_title || ''),
+      },
       apps: ctx.apps,
       fields: ctx.fields,
       item_types: db.prepare('SELECT * FROM item_types ORDER BY name').all().map((t) => ({
@@ -373,7 +387,11 @@ export async function handleApi(req, res, url, body, user) {
       marked = Math.round(parseMoney(body.target_price) * getNumber('marked_multiplier', 1.25));
     }
     if (marked <= 0) fail(400, 'Enter a marked price or a target price.');
-    const sizes = Array.isArray(body.sizes) ? body.sizes : [];
+    // A size is only stocked when pieces are entered for it. 0 pieces makes no SKU.
+    const sizes = (Array.isArray(body.sizes) ? body.sizes : [])
+      .map((s) => ({ size: String(s.size || '').trim(), qty: Math.max(0, Math.round(Number(s.qty) || 0)) }))
+      .filter((s) => s.size && s.qty > 0);
+    if (!sizes.length) fail(400, 'Add at least one size with pieces. A size with 0 pieces is not stock.');
     const productId = newId('prd');
 
     return tx(() => {
@@ -411,10 +429,10 @@ export async function handleApi(req, res, url, body, user) {
 
       const created = [];
       for (const s of sizes) {
-        const size = String(s.size || '').trim();
-        if (!size) continue;
-        const skuId = newId('sku');
-        const code = skuCodeUnique();
+        const size = s.size;
+        // The sequential code is also the SKU primary key.
+        const code = nextSkuCode();
+        const skuId = code;
         db.prepare('INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)').run(
           skuId,
           productId,
@@ -425,11 +443,8 @@ export async function handleApi(req, res, url, body, user) {
           deviceId()
         );
         logOp('sku', skuId, 'insert', { product_id: productId, size, code });
-        const qty = Math.max(0, Math.round(Number(s.qty) || 0));
-        if (qty > 0) {
-          addStockMove({ sku_id: skuId, qty, kind: 'receive', reason: body.supplier ? 'goods_receipt' : null, user_id: user.id });
-        }
-        created.push({ id: skuId, code, size, qty });
+        addStockMove({ sku_id: skuId, qty: s.qty, kind: 'receive', reason: body.supplier ? 'goods_receipt' : null, user_id: user.id });
+        created.push({ id: skuId, code, size, qty: s.qty });
       }
       audit(user, 'product_created', 'product', productId, { name: body.custom_name, marked, cost });
       return { id: productId, skus: created };
@@ -470,17 +485,49 @@ export async function handleApi(req, res, url, body, user) {
   if (path === '/stock/adjust' && method === 'POST') {
     need(user, 'manager');
     requireApp('inventory');
-    const sku = db.prepare('SELECT * FROM skus WHERE id = ?').get(String(body.sku_id || ''));
+    let sku = body.sku_id ? db.prepare('SELECT * FROM skus WHERE id = ?').get(String(body.sku_id)) : null;
+    const productId = String(body.product_id || '');
+    const size = String(body.size || '').trim();
+    let made = false;
+
+    // A size can get its first stock later. The SKU is made then, not when the product is made.
+    if (!sku && productId && size) {
+      const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+      if (!product) fail(404, 'Product not found.');
+      sku = db.prepare('SELECT * FROM skus WHERE product_id = ? AND size = ?').get(productId, size);
+      if (!sku) {
+        const code = nextSkuCode();
+        db.prepare(
+          'INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)'
+        ).run(code, productId, size, code, nowIso(), nowIso(), deviceId());
+        logOp('sku', code, 'insert', { product_id: productId, size, code });
+        sku = db.prepare('SELECT * FROM skus WHERE id = ?').get(code);
+        made = true;
+      }
+    }
     if (!sku) fail(404, 'SKU not found.');
-    const delta = Math.round(Number(body.qty) || 0);
-    if (!delta) fail(400, 'Enter a quantity change.');
+
+    const current = stockOnHand(sku.id);
+    const hasTarget = body.set_qty !== undefined && body.set_qty !== null && body.set_qty !== '';
+    let delta;
+    if (hasTarget) {
+      const target = Number(body.set_qty);
+      if (!Number.isFinite(target) || target < 0) fail(400, 'The quantity must be 0 or more.');
+      delta = Math.round(target) - current;
+    } else {
+      delta = Math.round(Number(body.qty) || 0);
+    }
+    if (!delta && !made) return { sku: skuRow(sku.id, user), qty: current, changed: false };
+
     const reason = String(body.reason || 'correction');
-    if (stockOnHand(sku.id) + delta < 0) fail(400, 'That would make stock negative.');
+    const note = String(body.note || '').trim();
     tx(() => {
-      addStockMove({ sku_id: sku.id, qty: delta, kind: 'adjustment', reason, user_id: user.id });
-      audit(user, 'stock_adjust', 'sku', sku.id, { delta, reason });
+      if (delta) {
+        addStockMove({ sku_id: sku.id, qty: delta, kind: 'adjustment', reason: note ? reason + ': ' + note : reason, user_id: user.id });
+      }
+      audit(user, 'stock_adjust', 'sku', sku.id, { delta, reason, note });
     });
-    return { qty: stockOnHand(sku.id) };
+    return { sku: skuRow(sku.id, user), qty: stockOnHand(sku.id), changed: !!delta };
   }
 
   if (path === '/stock/moves' && method === 'GET') {
@@ -550,9 +597,9 @@ export async function handleApi(req, res, url, body, user) {
             `INSERT INTO products (id, item_type_id, custom_name, cost, marked_price, custom, created_at, updated_at, device_id)
              VALUES (?,?,?,?,?,?,?,?,?)`
           ).run(productId, type.id, name, cost, marked || Math.round(cost * getNumber('marked_multiplier', 1.25)), '{}', nowIso(), nowIso(), deviceId());
-          const skuId = newId('sku');
-          code = code || skuCodeUnique();
-          const finalCode = db.prepare('SELECT id FROM skus WHERE upper(code) = upper(?)').get(code) ? skuCodeUnique() : code;
+          const finalCode =
+            code && !db.prepare('SELECT id FROM skus WHERE upper(code) = upper(?)').get(code) ? code : nextSkuCode();
+          const skuId = finalCode;
           db.prepare('INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)').run(
             skuId,
             productId,
