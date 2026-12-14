@@ -379,21 +379,64 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     return { counts, bills, stocks, products, data_dir: getSetting('data_dir', '') };
   }
 
+  // A bill, plus the returns and exchanges that were started from it.
+  function billSet(id) {
+    const out = [];
+    const seen = new Set();
+    const add = (billId) => {
+      if (!billId || seen.has(billId)) return;
+      seen.add(billId);
+      const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
+      if (!bill) return;
+      out.push(bill);
+      for (const child of db.prepare('SELECT id FROM bills WHERE original_bill_id = ?').all(billId)) add(child.id);
+    };
+    add(id);
+    return out;
+  }
+
+  // Delete bills with all the records they made. Nothing points at a missing bill after it.
+  function deleteBills(list) {
+    const ids = list.map((b) => b.id);
+    if (!ids.length) return;
+    const marks = ids.map(() => '?').join(',');
+    // A voucher or credit spent on a deleted bill is free again, unless it came from a deleted bill too.
+    db.prepare(
+      `UPDATE vouchers SET status = 'issued', redeemed_bill_id = NULL, redeemed_at = NULL
+        WHERE redeemed_bill_id IN (${marks}) AND source_bill_id NOT IN (${marks})`
+    ).run(...ids, ...ids);
+    db.prepare(
+      `UPDATE loyalty_credits SET status = 'issued', redeemed_bill_id = NULL, redeemed_at = NULL
+        WHERE redeemed_bill_id IN (${marks}) AND bill_id NOT IN (${marks})`
+    ).run(...ids, ...ids);
+    for (const id of ids) {
+      db.prepare('DELETE FROM stock_moves WHERE bill_id = ?').run(id);
+      db.prepare('DELETE FROM payments WHERE bill_id = ?').run(id);
+      db.prepare('DELETE FROM bill_lines WHERE bill_id = ?').run(id);
+      db.prepare('DELETE FROM vouchers WHERE source_bill_id = ?').run(id);
+      db.prepare('DELETE FROM loyalty_credits WHERE bill_id = ?').run(id);
+      db.prepare('DELETE FROM bills WHERE id = ?').run(id);
+    }
+  }
+
   // Clear chosen groups of records. The login users, shop settings and item types stay.
   if (path === '/data/reset' && method === 'POST') {
     if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') fail(400, 'Type DELETE in the box to confirm.');
     const scopes = Array.isArray(body.scopes) ? body.scopes.map((s) => String(s)) : [];
     if (!scopes.length) fail(400, 'Choose what to delete.');
+    // Bills point at items. Clear both, or neither.
+    if (scopes.includes('stock') && !scopes.includes('sales')) {
+      const bills = Number(db.prepare('SELECT COUNT(*) AS c FROM bills').get().c || 0);
+      if (bills) fail(400, 'Bills still use these items. Clear the bills too, or delete the bills first.');
+    }
     const cleared = [];
     tx(() => {
       if (scopes.includes('sales')) {
+        deleteBills(db.prepare('SELECT * FROM bills').all());
         db.exec('DELETE FROM stock_moves WHERE bill_id IS NOT NULL');
         db.exec('DELETE FROM payments');
-        db.exec('DELETE FROM bill_lines');
-        db.exec('DELETE FROM bills');
         db.exec('DELETE FROM vouchers');
         db.exec('DELETE FROM loyalty_credits');
-        db.exec('DELETE FROM approvals');
         setSetting('bill_counter', '0');
         cleared.push('sales');
       }
@@ -402,6 +445,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         db.exec('DELETE FROM skus');
         db.exec('DELETE FROM products');
         db.exec('DELETE FROM stocks');
+        db.exec('DELETE FROM goods_receipts');
         setSetting('stock_counter', '0');
         setSetting('sku_counter', '100000');
         setSetting('opening_stock_done', '1');
@@ -420,20 +464,14 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     return { ok: true, cleared };
   }
 
-  // Delete one bill with its lines, payments and stock moves.
+  // Delete one bill with its lines, payments, stock moves and its returns or exchanges.
   if (parts[0] === 'data' && parts[1] === 'bills' && parts[2] && method === 'DELETE') {
     const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(parts[2]);
     if (!bill) fail(404, 'Bill not found.');
-    tx(() => {
-      db.prepare('DELETE FROM stock_moves WHERE bill_id = ?').run(bill.id);
-      db.prepare('DELETE FROM payments WHERE bill_id = ?').run(bill.id);
-      db.prepare('DELETE FROM bill_lines WHERE bill_id = ?').run(bill.id);
-      db.prepare('DELETE FROM vouchers WHERE source_bill_id = ?').run(bill.id);
-      db.prepare('DELETE FROM loyalty_credits WHERE bill_id = ?').run(bill.id);
-      db.prepare('DELETE FROM bills WHERE id = ?').run(bill.id);
-    });
-    audit(me, 'bill_deleted', 'bill', bill.id, { number: bill.number });
-    return { ok: true };
+    const list = billSet(bill.id);
+    tx(() => deleteBills(list));
+    audit(me, 'bill_deleted', 'bill', bill.id, { number: bill.number, also_deleted: list.length - 1 });
+    return { ok: true, also_deleted: list.length - 1 };
   }
 
   // A stock with items on a bill cannot go: the sale history would break.

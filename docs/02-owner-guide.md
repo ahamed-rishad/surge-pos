@@ -103,7 +103,7 @@ The voucher is single use. It cannot be combined with another voucher or credit.
 5. The screen shows the difference: to pay, or to give back.
 6. Press **Complete exchange**. Take the difference or give the change.
 
-**Known limit in this version:** an exchange where the returned piece costs **more** than the new piece cannot be completed ("The bill total cannot be negative"). Workaround: make a plain return and give a voucher for the difference. This will be fixed in the next version.
+When the returned piece costs **more** than the new piece, the screen shows **Refund due** and the amount to give back. Leave the cash and card boxes empty and press **Complete exchange**. The bill closes, the refund is written as a negative cash line, and the day report shows it under **Refunds paid**. The customer can also take a voucher for the difference if you prefer: use the Returns tab.
 
 ### 5.3 Returned pieces appear again
 Every returned piece goes back into the stock it came from, and the item audit log shows the move.

@@ -1224,13 +1224,20 @@ export async function handleApi(req, res, url, body, user) {
     const lines = db.prepare('SELECT * FROM bill_lines WHERE bill_id = ?').all(bill.id);
     if (!lines.length) fail(400, 'The bill has no items.');
     const totals = recalcBill(bill.id);
-    if (totals.total < 0) fail(400, 'The bill total cannot be negative. Add items or issue a voucher.');
+    // An exchange can give money back. Only a return bill may close below zero.
+    const refund = totals.total < 0;
+    if (refund && bill.kind !== 'return') {
+      fail(400, 'The bill total cannot be negative. Add items or issue a voucher.');
+    }
 
     const payments = Array.isArray(body.payments) && body.payments.length
       ? body.payments.map((p) => ({ method: String(p.method || 'cash'), amount: parseMoney(p.amount) }))
       : [{ method: String(body.method || 'cash'), amount: totals.total }];
     const paid = payments.reduce((s, p) => s + p.amount, 0);
-    if (totals.total > 0 && paid < totals.total) fail(400, 'Payment is less than the total.');
+    if (refund && paid !== totals.total) {
+      fail(400, 'This exchange pays back ' + moneyString(-totals.total) + '. Record the refund for that amount.');
+    }
+    if (!refund && totals.total > 0 && paid < totals.total) fail(400, 'Payment is less than the total.');
 
     const number = nextBillNumber();
     const closedAt = nowIso();
@@ -1295,9 +1302,14 @@ export async function handleApi(req, res, url, body, user) {
       db.prepare(
         "UPDATE bills SET status = 'closed', number = ?, closed_by = ?, closed_at = ?, updated_at = ?, loyalty_amount = ? WHERE id = ?"
       ).run(number, user.id, closedAt, closedAt, loyaltyAmount, bill.id);
-      logOp('bill', bill.id, 'close', { number, total: totals.total });
-      audit(user, 'bill_closed', 'bill', bill.id, { number, total: totals.total, payments });
-      return { bill: billWithLines(bill.id), change: paid - totals.total, loyalty: loyaltyAmount };
+      logOp('bill', bill.id, 'close', { number, total: totals.total, refund: refund ? -totals.total : 0 });
+      audit(user, 'bill_closed', 'bill', bill.id, {
+        number,
+        total: totals.total,
+        payments,
+        refund: refund ? -totals.total : 0,
+      });
+      return { bill: billWithLines(bill.id), change: paid - totals.total, refund: refund ? -totals.total : 0, loyalty: loyaltyAmount };
     });
   }
 
@@ -1489,6 +1501,12 @@ export async function handleApi(req, res, url, body, user) {
           GROUP BY t.name ORDER BY revenue DESC`
       )
       .all(day);
+    const refunds = db
+      .prepare(
+        `SELECT COALESCE(SUM(p.amount),0) AS v FROM payments p JOIN bills b ON b.id = p.bill_id
+          WHERE b.status = 'closed' AND substr(b.closed_at,1,10) = ? AND p.amount < 0`
+      )
+      .get(day);
     const cash = payments.find((p) => p.method === 'cash');
     return {
       date: day,
@@ -1503,6 +1521,7 @@ export async function handleApi(req, res, url, body, user) {
       vouchers_count: Number(voucherRows.c),
       returns_value: returns.r,
       returns_count: Number(returns.c),
+      refund_paid: -refunds.v,
       by_type: byType,
       bills_list: bills,
     };

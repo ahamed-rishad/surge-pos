@@ -738,6 +738,8 @@ async function closeBill() {
     paintTotals();
     const changeLine =
       data.change > 0 ? `<div class="grand"><span>Change due</span><strong>${money(data.change)}</strong></div>` : '';
+    const refundLine =
+      data.refund > 0 ? `<div class="grand"><span>Refund paid</span><strong>${money(data.refund)}</strong></div>` : '';
     const loyaltyLine =
       data.loyalty > 0
         ? `<p class="muted small">Loyalty credit for the next visit: ${money(data.loyalty)}. It prints on the receipt.</p>`
@@ -747,7 +749,7 @@ async function closeBill() {
       html: `<div class="totals">
           <div><span class="muted">Bill</span><strong>${esc(data.bill.number)}</strong></div>
           <div><span class="muted">Payable</span><strong>${money(data.bill.total)}</strong></div>
-          ${changeLine}
+          ${changeLine}${refundLine}
         </div>${loyaltyLine}`,
       printUrl: '/receipt.html?id=' + encodeURIComponent(data.bill.id) + '&print=1',
     });
@@ -996,12 +998,13 @@ function renderReturnPanel() {
       <h2>Return · ${esc(original?.number || '')}</h2>
       <button id="return-clear" class="ghost">Clear</button>
     </div>
-    <p class="muted small">Choose the pieces that come back. Ask an Admin or Manager for the 6-digit approval code.</p>
+    <p class="muted small">Choose the pieces that come back. ${
+      state.me?.role === 'admin' ? 'You are the owner, so no approval code is needed.' : 'Ask the owner or a manager for the 6-digit approval code.'
+    }</p>
     ${originalLinesHtml(original, bill, 'return')}
     <p class="msg" id="return-msg"></p>`;
   $('#return-clear')?.addEventListener('click', clearReturn);
   $$('#return-panel .return-line').forEach((b) => b.addEventListener('click', () => startReturnLine('return', b.dataset.id)));
-  if (!$('#return-note')) el.insertAdjacentHTML('beforeend', '<p class="muted small" id="return-note"></p>');
 }
 
 function attachExchangeSearch() {
@@ -2374,6 +2377,7 @@ async function runReport() {
     if (r.card > 0) cards.push(reportCard('Card sales', money(r.card)));
     if (r.vouchers_count > 0) cards.push(reportCard('Vouchers issued', money(r.vouchers_issued), r.vouchers_count + ' voucher(s)'));
     if (r.returns_count > 0) cards.push(reportCard('Returns', money(r.returns_value), r.returns_count + ' return(s)'));
+    if (r.refund_paid > 0) cards.push(reportCard('Refunds paid', money(r.refund_paid), 'Money given back on exchanges'));
     if (r.discounts > 0) cards.push(reportCard('Discounts given', money(r.discounts)));
     $('#report-cards').innerHTML = cards.join('');
     $('#report-types').innerHTML = r.by_type.length

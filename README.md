@@ -1,5 +1,14 @@
 # Surge POS — local first
 
+Version 0.7. An exchange can now give money back. When the returned piece costs
+more than the new piece, the screen shows the refund due and the bill closes with a
+negative cash payment. The stock moves stay right (the returned piece goes back, the
+new piece goes out) and the day report shows a **Refunds paid** card. A sale bill still
+cannot go below zero. The Returns heading now depends on the role: the owner reads
+that no code is needed. The Data control tab is tidier: it refuses to clear the stock
+while bills still use the items, it deletes the returns and exchanges that belong to a
+deleted bill, and it keeps the used approval codes unless you ask for them.
+
 Version 0.6. The super admin has a Data control tab in the Platform console: it
 shows how many bills, stocks, items, codes, users and audit rows are on the PC, it
 deletes one bill or one stock, and it clears whole groups (bills and returns, stocks

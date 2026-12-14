@@ -1,6 +1,6 @@
 {
   "name": "shop-pos",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Local-first POS and stock platform for a small menswear shop",
   "type": "module",

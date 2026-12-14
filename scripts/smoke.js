@@ -65,6 +65,13 @@ function approvalCode() {
   return totp(secretFor('manager'));
 }
 
+function settingValue(key) {
+  const db = new DatabaseSync(path.join(DIR, 'pos.db'));
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  db.close();
+  return row ? row.value : null;
+}
+
 const server = spawn(process.execPath, ['server.js'], {
   cwd: path.resolve(import.meta.dirname, '..'),
   env: { ...process.env, PORT: String(PORT), POS_DATA_DIR: DIR },
@@ -312,6 +319,44 @@ try {
   const vouchers = await call('/vouchers');
   check('the used voucher is no longer outstanding', vouchers.data.length === 0, JSON.stringify(vouchers.data));
 
+  // An exchange can pay money back: a dear piece out, a cheap piece in.
+  await login('owner', '1234');
+  const dearBuy = (await call('/bills', { method: 'POST', body: {} })).data;
+  await call('/bills/' + dearBuy.id + '/scan', { method: 'POST', body: { code: bigSku.code } });
+  const dearClosed = await call('/bills/' + dearBuy.id + '/close', { method: 'POST', body: {} });
+  check('a dear piece sells', dearClosed.status === 200, JSON.stringify(dearClosed.data));
+  const dearBefore = (await call('/skus?q=' + bigSku.code)).data[0].qty;
+  const cheapBefore = (await call('/skus?q=' + cheapSku.code)).data[0].qty;
+  const startedExchange = await call('/returns', { method: 'POST', body: { bill_number: dearClosed.data.bill.number } });
+  const exchangeLine = startedExchange.data.original.lines.find((l) => l.kind === 'sale');
+  await call('/bills/' + startedExchange.data.bill.id + '/return-line', {
+    method: 'POST',
+    body: { line_id: exchangeLine.id, checklist_ok: true },
+  });
+  await call('/bills/' + startedExchange.data.bill.id + '/scan', { method: 'POST', body: { code: cheapSku.code } });
+  const exchangeOpen = (await call('/bills/' + startedExchange.data.bill.id)).data;
+  check('an exchange can end below zero', exchangeOpen.total < 0, String(exchangeOpen.total));
+  const exchangeClosed = await call('/bills/' + startedExchange.data.bill.id + '/close', { method: 'POST', body: {} });
+  check(
+    'an exchange pays the difference back in cash',
+    exchangeClosed.status === 200 && exchangeClosed.data.refund > 0 && exchangeClosed.data.change === 0,
+    JSON.stringify(exchangeClosed.data)
+  );
+  check(
+    'the refund is recorded as a cash payment',
+    exchangeClosed.status === 200 &&
+      exchangeClosed.data.bill.payments.some((p) => p.method === 'cash' && p.amount < 0),
+    JSON.stringify(exchangeClosed.data.bill && exchangeClosed.data.bill.payments)
+  );
+  check(
+    'the returned piece is back in stock and the new piece left it',
+    (await call('/skus?q=' + bigSku.code)).data[0].qty === dearBefore + 1 &&
+      (await call('/skus?q=' + cheapSku.code)).data[0].qty === cheapBefore - 1,
+    dearBefore + '/' + cheapBefore
+  );
+  const refundReport = await call('/reports/day');
+  check('the day report shows the refund', refundReport.data.refund_paid > 0, String(refundReport.data.refund_paid));
+
   // Held bill survives.
   const held = await call('/bills', { method: 'POST', body: { label: 'blue shirt' } });
   await call('/bills/' + held.data.id + '/scan', { method: 'POST', body: { code: bigSku.code } });
@@ -413,6 +458,8 @@ try {
   /* --------------------------- data control ----------------------------- */
   const dc = await platformCall('/data');
   check('the super admin reads the data counts', dc.status === 200 && typeof dc.data.counts.bills === 'number', dc.status);
+  const stockOnly = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['stock'], confirm: 'DELETE' } });
+  check('a stock clear is refused while bills use the items', stockOnly.status === 400, JSON.stringify(stockOnly.data));
   const noConfirm = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['audit'] } });
   check('a clear needs the DELETE word', noConfirm.status === 400, noConfirm.status);
   const auditClear = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['audit'], confirm: 'DELETE' } });
@@ -440,6 +487,21 @@ try {
   );
   const stillShop = await call('/bootstrap');
   check('the shop still opens after a clear', stillShop.status === 200 && stillShop.data.user.username === 'owner', stillShop.status);
+  check(
+    'the counters start again after a clear',
+    settingValue('bill_counter') === '0' && settingValue('stock_counter') === '0' && settingValue('sku_counter') === '100000',
+    [settingValue('bill_counter'), settingValue('stock_counter'), settingValue('sku_counter')].join('/')
+  );
+  check(
+    'no line, payment or voucher is left behind',
+    ['bill_lines', 'payments', 'vouchers', 'loyalty_credits', 'sku'].every((table) => {
+      const db = new DatabaseSync(path.join(DIR, 'pos.db'));
+      const name = table === 'sku' ? 'skus' : table;
+      const n = Number(db.prepare('SELECT COUNT(*) AS c FROM ' + name).get().c || 0);
+      db.close();
+      return n === 0;
+    })
+  );
 } catch (err) {
   console.error('Smoke run crashed:', err.message);
   failures++;

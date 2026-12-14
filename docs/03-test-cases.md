@@ -109,13 +109,15 @@ It must end with `All checks passed.`
 | T-40 | Voucher from a return | Return one piece, `POST /bills/<id>/voucher` | A voucher code, the bill closed, stock +1. |
 | T-41 | Return already returned | Return the same line twice | The button is disabled and the API says it is not on the bill. |
 | T-42 | Exchange, customer pays | Return a cheaper piece, add a dearer one, close | The bill closes, the difference is paid, stock ±1. |
-| T-43 | Exchange, refund | Return a dearer piece, add a cheaper one, close | **Known FAIL in 0.6:** `400` "The bill total cannot be negative." The bill stays open. See UAT-14. |
+| T-43 | Exchange, refund | Return a dearer piece, add a cheaper one, close with no payments | `200`. The bill total is negative, `refund` is the difference, one cash payment with a negative amount is stored, the returned piece is +1 in stock and the new piece is −1. |
+| T-43b | Refund must add up | Close the same exchange with a cash payment that is not the total | `400` "This exchange pays back X. Record the refund for that amount." Nothing is saved. |
+| T-43c | Sale cannot go negative | Try to close a sale bill below zero | `400` "The bill total cannot be negative. Add items or issue a voucher." |
 
 ### A7. Reports
 
 | # | Case | Steps | Expected |
 | --- | --- | --- | --- |
-| T-44 | Day report | `GET /api/reports/day?date=<today>` | Sales, bills, pieces, card and vouchers match the closed bills of the day. |
+| T-44 | Day report | `GET /api/reports/day?date=<today>` | Sales, bills, pieces, card and vouchers match the closed bills of the day. `refund_paid` and the cash figure include the refunds. |
 | T-45 | Day with no sales | Use a date with none | Zero values, no error. |
 | T-46 | Custom report | `GET /api/reports/custom?from=&to=` | Rows in the range, the totals add up. |
 | T-47 | Audit filter | `GET /api/reports/audit?action=bill_void` | Only void rows. |
@@ -180,12 +182,13 @@ Each case: **Do** the steps, then check the **Expected**.
 | --- | --- | --- | --- |
 | UAT-12 | Return with a voucher (cashier) | Returns → bill number → Find → Return → tick the checklist → enter the manager code | "Returned piece added." Then **Issue voucher** shows a code. |
 | UAT-13 | Exchange, customer pays | Exchanges → find the bill → return a piece → add a dearer piece → Complete exchange | The difference is collected and the bill closes. Stock: ±1 piece. |
-| UAT-14 | Exchange, money back | Return a dearer piece, add a cheaper one, Complete | **Known issue:** "The bill total cannot be negative." The exchange stays open. Do the return and the voucher instead. |
+| UAT-14 | Exchange, money back | Return a dearer piece, add a cheaper one, Complete | "Exchange complete" and "Refund paid" show the difference. No error. Stock: the returned piece is back, the new piece is out. |
 | UAT-15 | Return again | Try to return the same piece twice | The Return button is greyed out and says it came back before. |
 | UAT-16 | Old receipt | Return a bill from more than 4 days ago | "The exchange window of 4 days has passed." |
 | UAT-17 | Innerwear | Return an innerwear piece | "This item type cannot be exchanged." |
 | UAT-18 | Wrong code | Return with a wrong 6 digit code | "That approval code is not valid." Nothing is added. |
-| UAT-19 | Owner return | Log in as the owner, return a piece | No code box. The pop-up says the owner does not need a code. |
+| UAT-19 | Owner return | Log in as the owner, open Returns | The heading says "You are the owner, so no approval code is needed." The pop-up has no code box. |
+| UAT-19b | Cashier return hint | Log in as the cashier, open Returns | The heading asks for the owner's or a manager's 6-digit code, and the pop-up has a code box. |
 
 ### B4. Inventory
 
@@ -250,13 +253,12 @@ Each case: **Do** the steps, then check the **Expected**.
 
 ---
 
-## Part C — Open issues in 0.6
+## Part C — Open issues in 0.7
 
 | # | Issue | Effect | Workaround |
 | --- | --- | --- | --- |
-| 1 | Exchange cannot give money back (`total < 0` is refused). | UAT-14 fails. The exchange bill stays open. | Return the piece, give a voucher. Planned fix in 0.7. |
-| 2 | The Returns panel tells the owner to ask for an approval code, but the pop-up correctly needs none. | Wrong words only. | Ignore the line. Fix in 0.7. |
-| 3 | The shop user cannot delete a bill. | Deletes need the super admin. | Platform → Data control. |
+| 1 | The shop user cannot delete a bill. | Deletes need the super admin. | Platform → Data control. |
+| 2 | A clear deletes the history, so the day report of an old date is empty. | By design. Make a backup before a clear. | README backup steps. |
 
 ---
 

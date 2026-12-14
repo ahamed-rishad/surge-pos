@@ -54,8 +54,9 @@ or `node scripts/fresh.js`. It copies the current database into `backups/before-
 ### 2.3 Clear data from the screen (no file work)
 Log in as `superadmin` → **Platform** → **Data control**.
 - See counts of every table.
-- Delete one bill, or one stock (with its items and codes).
-- Clear groups: bills and returns, stocks and items, audit log, used approval codes.
+- Delete one bill, or one stock (with its items and codes). A deleted bill takes its lines, payments, stock moves, its vouchers and its loyalty credit with it, and also the returns and exchanges that were started from it.
+- Clear groups: bills and returns, stocks and items, audit log, used approval codes. The stock group is refused while bills still use the items; clear the bills in the same step.
+- A clear resets the bill, stock and item code counters. No line, payment, voucher or credit is left behind.
 - You must type `DELETE` and confirm. The clear cannot be undone.
 - Login users, item types and the business settings are kept.
 
@@ -161,6 +162,8 @@ The data control clear resets these counters, so a fresh shop starts at `A000001
 1. **Exchanges** → find the original bill.
 2. **Return** the piece that comes back (checklist and approval code as above).
 3. Add the new piece with the scan box → **Complete exchange** → take the difference or refund it.
+
+A return bill may close with a negative total (`bills.kind = 'return'`). The close call then writes one `payments` row with a negative `amount` for the refund. The payments must add up to the total, so a refund cannot be short or long. Stock: each return line adds its pieces, each sale line takes its pieces. The day report sums the negative payment into `cash` and reports it again as `refund_paid`.
 
 ### 5.6 Stock and items
 - **Inventory → Stocks**: make a shipment, add many items to it in one go, and download or upload a CSV. Import makes one stock for the whole file.
@@ -314,7 +317,7 @@ The browser test list, with expected results, is in `docs/03-test-cases.md`.
 | `That approval code is not valid` | The phone clock and the PC clock differ, or the code is older than about 90 seconds. Sync both clocks; the window is ±3 steps. |
 | `That code was already used` | One code, one use. Wait for the next code. |
 | `Only N in stock` | The ledger has fewer pieces. Receive a new stock, or adjust the pieces. |
-| `The bill total cannot be negative` | Known limit in 0.6: an exchange cannot give money back. Add a cheaper piece, or make a plain return and a voucher. A fix is planned for 0.7 (see `docs/03-test-cases.md`, case UAT-14). |
+| `This exchange pays back X. Record the refund for that amount.` | The payments do not add up to the negative total. Send one payment for the refund amount, or no payments at all and the server adds the cash refund. |
 | `This stock has items on a bill` | Delete the bills first, in Data control. |
 | Login fails for one user | The super admin can set any shop password in **Platform → tenant → shop users**. |
 | The database is locked | Two server processes use the same file. Keep one. |
