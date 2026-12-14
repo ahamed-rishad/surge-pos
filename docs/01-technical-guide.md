@@ -1,7 +1,7 @@
 # Surge POS — Technical guide
 
 **Who this is for:** you, as the super admin, platform owner and developer of this app.
-**Version:** 0.6 (December 2026)
+**Version:** 0.8 (December 2026)
 **What it is:** a local-first shop system that runs on one Windows PC. No internet is needed. Node.js serves one web page and one SQLite file holds all the data.
 
 ---
@@ -17,7 +17,8 @@
 | Utility | `src/util.js` | Money in cents, password hashing, TOTP approval codes, CSV helpers. |
 | Screen | `public/index.html`, `public/app.js`, `public/style.css` | The single page app. |
 | Receipt | `public/receipt.html`, `public/receipt.js` | The print page for a bill or a voucher. |
-| Tools | `scripts/` | `smoke.js` (API test), `backup.js`, `fresh.js`, `consolidate-stock.js` (one time opening stock). |
+| Backups | `src/backup.js` | One copy of the database a day, a manual copy, and a restore that runs while the app is on. |
+| Tools | `scripts/` | `smoke.js` (API test), `fresh.js`, `consolidate-stock.js` (one time opening stock). |
 | Data | `data/pos.db` | The whole shop. It has `-wal` and `-shm` files next to it while the server runs. |
 
 There are no npm packages. The app uses the SQLite driver inside Node (`node:sqlite`). Node 22.5 or newer is needed. Node 24 is recommended.
@@ -32,11 +33,12 @@ There are no npm packages. The app uses the SQLite driver inside Node (`node:sql
 3. Double-click `start-windows.bat`, or open a terminal in the folder and run `node server.js`.
 4. Open `http://localhost:3001` in the browser.
 5. The first start makes the database, the three shop users, the item types and the tenant record.
-6. Log in as `superadmin` / `9999`. Change that password in **My profile**.
-7. Log in as `owner` / `1234` (shop login). Change the owner, manager and cashier passwords in **Shop settings → Users**.
-8. Set the business name, address, phone and currency in **Shop settings → Shop**.
+6. Log in as `superadmin` / `9999`. The app asks for a new password. The default one works one time only.
+7. Log in as `owner` / `1234` (shop login). The app asks for a new password.
+8. Do the same at the first login of `manager` / `2222` and `cashier` / `3333`.
+9. Set the business name, address, phone and currency in **Shop settings → Shop**.
 
-The first run prints these logins in the terminal. They are defaults, not secrets.
+The first run prints these logins in the terminal. They are defaults, not secrets: every user must replace the default password at the first login, and no other API call works before that. Existing databases get the same rule: on start the app checks the three shop logins and the super admin for a default password and sets `users.must_change_pin` on any match.
 
 ### 2.2 A really clean install
 Two ways, both give an empty shop with fresh numbering (bills start again at `A000001`).
@@ -67,7 +69,7 @@ Log in as `superadmin` → **Platform** → **Data control**.
 | `PORT` | `3001` | HTTP port. |
 | `HOST` | `0.0.0.0` | Listen address. Use `127.0.0.1` to keep it on one PC only. |
 | `POS_DATA_DIR` | `./data` | Where `pos.db` lives. Use it to keep test and live data apart. |
-| `POS_BACKUP_KEEP` | `30` | How many backup files `scripts/backup.js` keeps. |
+| `POS_BACKUP_DIR` | `./backups` | Where the daily and manual backups go. |
 
 On Windows, set them before the start:
 ```
@@ -107,7 +109,7 @@ All money is stored as integer cents. All dates are ISO strings.
 | Table | Holds |
 | --- | --- |
 | `settings` | Key/value pairs: business name, currency, VAT, discount defaults, `device_id`, counters. |
-| `users` | Shop logins. `pin_hash` holds the hashed **password**, `totp_secret` the approval key. |
+| `users` | Shop logins. `pin_hash` holds the hashed **password**, `totp_secret` the approval key, `must_change_pin` marks a default password. |
 | `sessions` | Shop login tokens. |
 | `platform_users`, `platform_sessions` | Super admin logins. |
 | `tenants` | The shop instance: name, code (`T-0001`), status, contact, settings JSON. |
@@ -250,6 +252,9 @@ Base: `/api`. Every call needs a login cookie unless noted. Errors return `{ "er
 | POST | `/users/:id/totp` | New approval secret for an approver (owner only). |
 | GET | `/users/me/totp` | Own secret for the authenticator app. |
 | GET/PATCH | `/settings` | Shop settings. Only the keys in `SHOP_SETTING_KEYS` can be written. |
+| GET | `/backups` | The backup folder, the last copy and the file list. Owner only. |
+| POST | `/backups/run` | Copy the database now. Owner only. |
+| POST | `/backups/restore` | `{file}`. Put every record back from one copy. Owner only. |
 
 ### 6.6 Platform
 Base: `/api/platform`. Needs the `psid` cookie (super admin).
@@ -277,15 +282,24 @@ Base: `/api/platform`. Needs the `psid` cookie (super admin).
 ## 7. Backup, restore and the shop PC
 
 ### 7.1 Backup
-```
-npm run backup
-```
-Writes `backups/pos-<date>.db` and keeps the newest 30. For a real shop, copy `data/pos.db` to a USB drive or a second disk every evening, and keep the copy off the PC.
+The app copies the database by itself one time a day, on the first start of that day, and it checks again every 30 minutes. The copy is a clean SQLite file made with `VACUUM INTO`, so the WAL file cannot make it half done.
+
+- The folder is `backups/` next to the app (`POS_BACKUP_DIR` moves it).
+- The newest 30 files stay. Older ones are removed.
+- The file name is `pos-<date>T<time>.db`.
+- **Shop settings → Backups** lists the files, shows the last copy and has **Back up now**.
+- The settings keys `backup_last_at`, `backup_last_file`, `backup_last_day` and `backup_last_reason` (`auto`, `manual`, `before-restore`) record the last run.
+
+Copy the backup folder to a USB drive or a second disk now and then, and keep it off the PC.
 
 ### 7.2 Restore
-1. Stop the server.
-2. Replace `data/pos.db` with the backup file (also delete `pos.db-wal` and `pos.db-shm` if they exist).
-3. Start the server.
+Use **Shop settings → Backups → Restore** on the PC that runs the shop. It works while the app is running:
+1. The app checks the file has the shop tables, then reads every row of it.
+2. It copies the live database to `backups/` first (`before-restore`), in case the wrong file is picked.
+3. It replaces the 22 shop tables in one transaction and keeps the person who pressed Restore logged in.
+4. The screen reloads. The restored `must_change_pin` flags and passwords apply as they were in the copy.
+
+The older way still works with the server stopped: replace `data/pos.db` with a copy of a backup file and delete `pos.db-wal` and `pos.db-shm` if they are there.
 
 ### 7.3 Move to the shop PC
 1. On the new PC: install Node.js 24.
@@ -302,7 +316,7 @@ Writes `backups/pos-<date>.db` and keeps the newest 30. For a real shop, copy `d
 ```
 node scripts/smoke.js
 ```
-Starts its own server on port 3411 with a throwaway data folder. It checks logins, items, stocks, bills, returns, the approval codes, reports, platform tenants, custom fields and the data control. It prints `All checks passed.` or a list of failures, and exits with code 1 on failure.
+Starts its own server on port 3411 with a throwaway data folder. It checks the forced password change, the daily backup, logins, items, stocks, bills, returns, the refund, the approval codes, reports, platform tenants, custom fields, the data control (with no leftover row), and a full restore. It prints `All checks passed.` or a list of failures, and exits with code 1 on failure.
 
 The browser test list, with expected results, is in `docs/03-test-cases.md`.
 
@@ -317,7 +331,8 @@ The browser test list, with expected results, is in `docs/03-test-cases.md`.
 | `That approval code is not valid` | The phone clock and the PC clock differ, or the code is older than about 90 seconds. Sync both clocks; the window is ±3 steps. |
 | `That code was already used` | One code, one use. Wait for the next code. |
 | `Only N in stock` | The ledger has fewer pieces. Receive a new stock, or adjust the pieces. |
-| `This exchange pays back X. Record the refund for that amount.` | The payments do not add up to the negative total. Send one payment for the refund amount, or no payments at all and the server adds the cash refund. |
+| A refund shows as a positive amount | The receipt prints `Refunded to customer` and `Cash refunded`. A negative payable is never printed. The stored cash payment is negative on purpose. |
+| `Choose your own password first` | The login still has a default password. Set a new one in the pop-up that appears after the login. |
 | `This stock has items on a bill` | Delete the bills first, in Data control. |
 | Login fails for one user | The super admin can set any shop password in **Platform → tenant → shop users**. |
 | The database is locked | Two server processes use the same file. Keep one. |
@@ -327,8 +342,8 @@ The browser test list, with expected results, is in `docs/03-test-cases.md`.
 ## 10. Do and do not
 
 - Do keep exactly one server process on one database file.
-- Do change every default password before the shop opens.
-- Do make a backup before you clear data or move the file.
+- Do change every default password before the shop opens. The app forces it.
+- Do make a backup before you clear data or move the file, and check **Shop settings → Backups** once a week.
 - Do not edit `data/pos.db` with another program while the server runs.
 - Do not copy the `data/` folder to a new PC unless you want that shop data there.
 - Do not delete `data/` while the server runs.

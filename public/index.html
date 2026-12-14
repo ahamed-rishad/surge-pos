@@ -41,7 +41,7 @@
             <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 16l-4-4 4-4" /><path d="M6 12h9" /></svg></span>
             <span class="lbl">Log out</span>
           </button>
-          <div class="rail-version">v0.7</div>
+          <div class="rail-version">v0.8</div>
         </div>
       </aside>
 
@@ -405,6 +405,7 @@
             <button class="tab" data-adm="users">Users</button>
             <button class="tab" data-adm="codes">Approval codes</button>
             <button class="tab" data-adm="types">Item types</button>
+            <button class="tab" data-adm="backups">Backups</button>
           </div>
 
           <div class="view-body">
@@ -482,6 +483,34 @@
                 <h3>Approvers</h3>
                 <div id="approver-list" class="pick-list"></div>
                 <p id="totp-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-backups">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Backups</h2>
+                  <button id="backup-run" class="primary">Back up now</button>
+                </div>
+                <p class="muted small">
+                  The app copies the database one time each day, on the first start of the day. It keeps the newest
+                  30 copies.
+                </p>
+                <div class="detail-grid">
+                  <span class="muted small">Folder</span><strong class="mono" id="backup-dir">—</strong>
+                  <span class="muted small">Last backup</span><strong id="backup-last">—</strong>
+                </div>
+                <div class="table-wrap">
+                  <table class="list">
+                    <thead><tr><th>File</th><th>Time</th><th class="num">Size</th><th></th></tr></thead>
+                    <tbody id="backup-table"></tbody>
+                  </table>
+                </div>
+                <p class="muted small">
+                  Restore puts every record back from the copy you pick. The app copies the current data first, so you
+                  can go back.
+                </p>
+                <p id="backup-msg" class="msg"></p>
               </div>
             </div>
 
@@ -583,6 +612,18 @@
       <div class="row dialog-actions">
         <button id="lbl-settings-apply" class="primary" type="button">Apply and update preview</button>
       </div>
+    </dialog>
+
+    <dialog id="force-password-dialog" class="dialog">
+      <div class="dialog-head"><h2>Choose your own password</h2></div>
+      <p class="muted small">This is the first start, so the logins have known passwords. Set your own before you use the shop.</p>
+      <form id="force-password-form" class="form">
+        <label>Current password <input name="current_password" type="password" autocomplete="current-password" required /></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" required /></label>
+        <label>Repeat the new password <input name="repeat" type="password" autocomplete="new-password" required /></label>
+        <button class="primary" type="submit">Save password</button>
+      </form>
+      <p id="force-password-msg" class="msg error"></p>
     </dialog>
 
     <dialog id="ask-dialog" class="dialog">

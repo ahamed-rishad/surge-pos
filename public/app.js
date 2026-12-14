@@ -146,6 +146,44 @@ async function boot() {
   $('#shell').classList.add('hidden');
 }
 
+// A first start makes default passwords. The screen does not open until they change.
+async function askForNewPassword() {
+  if (!state.me?.must_change_password) return false;
+  const dlg = $('#force-password-dialog');
+  if (!dlg) return false;
+  $('#force-password-msg').textContent = '';
+  $('#force-password-form').reset();
+  dlg.addEventListener('cancel', (e) => e.preventDefault());
+  dlg.showModal();
+  return true;
+}
+
+$('#force-password-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const data = new FormData(e.target);
+  const msg = $('#force-password-msg');
+  const password = String(data.get('password') || '');
+  if (password.length < 4) {
+    msg.textContent = 'The new password needs 4 or more characters.';
+    return;
+  }
+  if (password !== String(data.get('repeat') || '')) {
+    msg.textContent = 'The two new passwords are not the same.';
+    return;
+  }
+  const body = { current_password: data.get('current_password'), password };
+  try {
+    if (state.scope === 'platform') await platformApi('/me/password', { body });
+    else await api('/users/me/password', { body });
+    state.me.must_change_password = false;
+    $('#force-password-dialog').close();
+    toast('Your password is changed.');
+    boot();
+  } catch (err) {
+    msg.textContent = err.message;
+  }
+});
+
 function startTenant(data) {
   if (data.tenant && data.tenant.status === 'suspended') {
     $('#login').classList.remove('hidden');
@@ -170,6 +208,11 @@ function startTenant(data) {
 
   $('#report-date').value = new Date().toISOString().slice(0, 10);
   $('#bill-discount').value = state.settings.default_discount || 20;
+  if (state.me?.must_change_password) {
+    $('#shell').classList.add('hidden');
+    askForNewPassword();
+    return;
+  }
   const first = state.apps.includes('pos') ? 'pos' : state.apps.includes('inventory') ? 'inventory' : state.apps.includes('labels') ? 'labels' : 'reports';
   showView(first);
 }
@@ -185,6 +228,12 @@ function setPosTitle() {
 function startPlatform(user) {
   state.me = user;
   state.scope = 'platform';
+  if (user.must_change_password) {
+    $('#login').classList.add('hidden');
+    $('#shell').classList.add('hidden');
+    askForNewPassword();
+    return;
+  }
   $('#login').classList.add('hidden');
   $('#shell').classList.remove('hidden');
   $('#rail-title').textContent = 'Surge POS';
@@ -697,8 +746,9 @@ async function closeBill() {
   const { total, cash, card, tendered } = paymentAmounts();
   let payments;
   if (total < 0) {
+    // The server records the refund itself. Both boxes stay empty.
     if (cash || card) return toast('This bill gives money back. Leave both payment boxes empty.', true);
-    payments = [{ method: 'cash', amount: Number((total / 100).toFixed(2)) }];
+    payments = [];
   } else if (!cash && !card) {
     payments = [{ method: 'cash', amount: Number((total / 100).toFixed(2)) }];
   } else {
@@ -2697,9 +2747,78 @@ async function changePassword(name, id) {
 function showAdminTab(tab) {
   state.adminTab = tab;
   $$('#admin-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.adm === tab));
-  ['shop', 'users', 'codes', 'types'].forEach((key) => $('#tab-adm-' + key)?.classList.toggle('hidden', key !== tab));
+  ['shop', 'users', 'codes', 'types', 'backups'].forEach((key) =>
+    $('#tab-adm-' + key)?.classList.toggle('hidden', key !== tab)
+  );
+  if (tab === 'backups') return loadBackups();
   loadAdmin();
 }
+
+/* -------------------------------- backups -------------------------------- */
+
+function backupTime(iso) {
+  return String(iso || '').replace('T', ' ').slice(0, 19);
+}
+
+function fileSize(bytes) {
+  const kb = Number(bytes || 0) / 1024;
+  return kb < 1024 ? kb.toFixed(0) + ' KB' : (kb / 1024).toFixed(1) + ' MB';
+}
+
+async function loadBackups() {
+  const tbody = $('#backup-table');
+  if (!tbody) return;
+  try {
+    const d = await api('/backups');
+    $('#backup-dir').textContent = d.dir;
+    $('#backup-last').textContent = d.last_at ? backupTime(d.last_at) + ' (' + d.last_reason + ')' : 'None yet';
+    tbody.innerHTML = d.files.length
+      ? d.files
+          .map(
+            (f) => `<tr>
+        <td class="mono">${esc(f.file)}</td>
+        <td class="muted small">${esc(backupTime(f.at))}</td>
+        <td class="num">${esc(fileSize(f.bytes))}</td>
+        <td class="num"><button class="ghost backup-restore" data-file="${esc(f.file)}">Restore</button></td>
+      </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="4" class="muted">No backup yet.</td></tr>';
+    $$('.backup-restore').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const go = await openAsk({
+          title: 'Restore this backup?',
+          html: `<p>Every record comes back from the copy of ${esc(backupTime(
+            d.files.find((f) => f.file === b.dataset.file)?.at
+          ))}.</p><p>The current data is copied first, so it is not lost.</p>`,
+          okText: 'Restore',
+        });
+        if (!go) return;
+        $('#backup-msg').textContent = 'Restoring…';
+        try {
+          await api('/backups/restore', { body: { file: b.dataset.file } });
+          location.reload();
+        } catch (err) {
+          $('#backup-msg').textContent = err.message;
+        }
+      })
+    );
+  } catch (err) {
+    $('#backup-msg').textContent = err.message;
+  }
+}
+
+$('#backup-run')?.addEventListener('click', async () => {
+  const msg = $('#backup-msg');
+  msg.textContent = 'Saving…';
+  try {
+    const res = await api('/backups/run', { body: {} });
+    msg.textContent = 'Backup saved: ' + res.backup.file;
+    loadBackups();
+  } catch (err) {
+    msg.textContent = err.message;
+  }
+});
 
 $$('#admin-tabs .tab').forEach((b) => b.addEventListener('click', () => showAdminTab(b.dataset.adm)));
 
@@ -3154,7 +3273,7 @@ async function loadDataPanel() {
     <div class="panel">
       <div class="row between"><h2>What is on this PC</h2><button id="data-refresh" class="ghost">Refresh</button></div>
       <div class="data-grid">${dataCountsHtml(d.counts)}</div>
-      <p class="muted small">Deleting cannot be undone. Make a backup first (see the README).</p>
+      <p class="muted small">Deleting cannot be undone. Make a backup first in Shop settings → Backups.</p>
     </div>
     <div class="panel">
       <h2>Delete one record</h2>

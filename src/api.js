@@ -18,6 +18,7 @@ import {
   tenantApps,
   tenantFields,
 } from './db.js';
+import { backupInfo, makeBackup, restoreBackup } from './backup.js';
 import {
   costCode,
   csvEscape,
@@ -97,7 +98,14 @@ function checkApproval(code, action, user) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, username: user.username, role: user.role, scope: user.scope || 'tenant' };
+  return {
+    id: user.id,
+    name: user.name,
+    username: user.username,
+    role: user.role,
+    scope: user.scope || 'tenant',
+    must_change_password: !!user.must_change_pin,
+  };
 }
 
 // The shop on this PC. Every tenant-scoped call checks it.
@@ -298,6 +306,12 @@ export async function handleApi(req, res, url, body, user) {
   // A platform login must not act as a shop user.
   if (user && user.scope === 'platform') {
     fail(403, 'This is a platform login. Use a shop login to use the shop apps.');
+  }
+
+  // The first start makes default passwords. Nothing else works until they change.
+  const PASSWORD_ROUTES = ['/users/me/password', '/users/me/pin'];
+  if (user && user.must_change_pin && !PASSWORD_ROUTES.includes(path)) {
+    fail(403, 'Choose your own password first. The shop opens after that.');
   }
 
   // A suspended tenant loses its shop apps. The super admin can turn it back on.
@@ -1230,14 +1244,19 @@ export async function handleApi(req, res, url, body, user) {
       fail(400, 'The bill total cannot be negative. Add items or issue a voucher.');
     }
 
-    const payments = Array.isArray(body.payments) && body.payments.length
-      ? body.payments.map((p) => ({ method: String(p.method || 'cash'), amount: parseMoney(p.amount) }))
-      : [{ method: String(body.method || 'cash'), amount: totals.total }];
-    const paid = payments.reduce((s, p) => s + p.amount, 0);
-    if (refund && paid !== totals.total) {
-      fail(400, 'This exchange pays back ' + moneyString(-totals.total) + '. Record the refund for that amount.');
+    // A refund is one cash payment back, in cents. The screen cannot set another amount.
+    let payments;
+    if (refund) {
+      payments = [{ method: 'cash', amount: totals.total }];
+    } else {
+      payments = Array.isArray(body.payments) && body.payments.length
+        ? body.payments.map((p) => ({ method: String(p.method || 'cash'), amount: parseMoney(p.amount) }))
+        : [{ method: String(body.method || 'cash'), amount: totals.total }];
+      payments = payments.filter((p) => p.amount !== 0);
+      const paid = payments.reduce((s, p) => s + p.amount, 0);
+      if (totals.total > 0 && paid < totals.total) fail(400, 'Payment is less than the total.');
     }
-    if (!refund && totals.total > 0 && paid < totals.total) fail(400, 'Payment is less than the total.');
+    const paid = payments.reduce((s, p) => s + p.amount, 0);
 
     const number = nextBillNumber();
     const closedAt = nowIso();
@@ -1792,7 +1811,12 @@ export async function handleApi(req, res, url, body, user) {
     if (!verifyPin(nowPassword, current.pin_hash)) fail(400, 'The current password is wrong.');
     const next = String(body.password ?? body.pin ?? '').trim();
     if (next.length < 4) fail(400, 'The new password needs 4 or more characters.');
-    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(next), nowIso(), user.id);
+    if (current.must_change_pin && next === nowPassword) fail(400, 'Choose a password that is not the default one.');
+    db.prepare('UPDATE users SET pin_hash = ?, must_change_pin = 0, updated_at = ? WHERE id = ?').run(
+      hashPin(next),
+      nowIso(),
+      user.id
+    );
     audit(user, 'password_changed', 'user', user.id, { self: true });
     return { ok: true };
   }
@@ -1842,7 +1866,11 @@ export async function handleApi(req, res, url, body, user) {
     if (!target) fail(404, 'User not found.');
     const next = String(body.password ?? body.pin ?? '').trim();
     if (next.length < 4) fail(400, 'The password needs 4 or more characters.');
-    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(next), nowIso(), target.id);
+    db.prepare('UPDATE users SET pin_hash = ?, must_change_pin = 0, updated_at = ? WHERE id = ?').run(
+      hashPin(next),
+      nowIso(),
+      target.id
+    );
     audit(user, 'password_changed', 'user', target.id, { self: false });
     return { ok: true };
   }
@@ -1895,6 +1923,41 @@ export async function handleApi(req, res, url, body, user) {
     }
     audit(user, 'settings_changed', 'settings', null, changed);
     return { settings: settingsObject() };
+  }
+
+  /* ------------------------------- backups -------------------------------- */
+  // The app copies the database once a day. The owner can copy and restore here.
+
+  if (path === '/backups' && method === 'GET') {
+    need(user, 'admin');
+    return backupInfo();
+  }
+
+  if (path === '/backups/run' && method === 'POST') {
+    need(user, 'admin');
+    const backup = makeBackup('manual');
+    audit(user, 'backup_made', 'data', null, { file: backup.file });
+    return { backup, info: backupInfo() };
+  }
+
+  if (path === '/backups/restore' && method === 'POST') {
+    need(user, 'admin');
+    let result;
+    try {
+      result = restoreBackup(body.file);
+    } catch (err) {
+      fail(400, err.message);
+    }
+    // The person who pressed Restore stays logged in, when that user is in the copy.
+    if (db.prepare('SELECT id FROM users WHERE id = ?').get(user.id)) {
+      db.prepare('INSERT OR IGNORE INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(
+        req.sessionToken,
+        user.id,
+        nowIso()
+      );
+    }
+    audit(user, 'backup_restored', 'data', null, result);
+    return { ok: true, ...result };
   }
 
   /* -------------------------------- sync ---------------------------------- */

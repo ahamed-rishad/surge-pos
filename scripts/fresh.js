@@ -30,3 +30,4 @@ for (const f of [file, ...extra]) {
 
 console.log('The data folder is empty. Start the server to make a new shop.');
 console.log('First run logins: owner/1234, manager/2222, cashier/3333, superadmin/9999.');
+console.log('Each login must set its own password at the first use.');

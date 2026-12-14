@@ -1,5 +1,16 @@
 # Surge POS — local first
 
+Version 0.8. The shop data now has two safeguards. The app copies the database once
+a day by itself, on the first start of the day, and keeps the newest 30 copies.
+**Shop settings → Backups** lists the copies, makes one on demand and restores one
+while the app is running; the current data is copied first. The other safeguard is
+the first start: every default login must choose its own password before the shop
+opens. An exchange that gives money back now prints a clear receipt (`Returned
+pieces`, `New pieces`, `Refunded to customer`, `Cash refunded`) with no negative
+amount. The refund close and the data control were reviewed: a refund is one cash
+payment the server records itself, and a bill delete or a clear cannot leave a
+line, payment, voucher, stock move or sync queue row behind.
+
 Version 0.7. An exchange can now give money back. When the returned piece costs
 more than the new piece, the screen shows the refund due and the bill closes with a
 negative cash payment. The stock moves stay right (the returned piece goes back, the
@@ -80,15 +91,17 @@ so the whole folder can be copied to another PC as it is.
 3. The browser opens `http://localhost:3001`.
 4. Log in. The first run makes these users:
 
-   | User        | PIN  | Role        |
-   |-------------|------|-------------|
-   | `owner`     | 1234 | Admin       |
-   | `manager`   | 2222 | Manager     |
-   | `cashier`   | 3333 | Cashier     |
-   | `superadmin`| 9999 | Super admin |
+   | User        | First password | Role        |
+   |-------------|----------------|-------------|
+   | `owner`     | 1234           | Admin       |
+   | `manager`   | 2222           | Manager     |
+   | `cashier`   | 3333           | Cashier     |
+   | `superadmin`| 9999           | Super admin |
 
-   Change all four PINs the first day. Staff change their own PIN in **My profile**.
-   The shop Admin changes other PINs in **Shop settings → Users**.
+   The first password works one time only. Right after the login the app asks for a
+   new password and does not open the shop until it is set. Each user does this at
+   their own first login. A database from an older version gets the same rule: on
+   start the app checks for a default password and marks that user.
 
    The super admin sees only the **Tenants** app. Shop users never see it.
 
@@ -99,15 +112,18 @@ To stop the app, close the black window or press Ctrl+C in it.
 - `data/pos.db` — the database (SQLite). Copy this file to move or restore data.
 - `data/pos.db-wal`, `data/pos.db-shm` — SQLite helper files; copy them too
   when the app is stopped.
-- `backups/` — copies made by `npm run backup` (or `node scripts/backup.js D:\Backups`).
+- `backups/` — the daily and manual copies. `POS_BACKUP_DIR` moves the folder.
 
 ### Backups
 
-- Run `start-windows.bat` first, then in a second window:
-  `node scripts/backup.js "D:\Backups"` — it keeps the newest 30 files.
-- Add a Windows Task Scheduler job that runs that command once a day.
-- Copy the backup folder to a USB drive or Google Drive now and then.
-- Test a restore on a spare PC before you rely on it.
+- The app makes one copy a day by itself, on the first start of the day, and keeps
+  the newest 30 files.
+- **Shop settings → Backups** shows the folder, the last copy, every file, **Back up
+  now**, and **Restore**. A restore runs while the app is on: it copies the current
+  data first, then puts every record back from the file you pick.
+- Copy the `backups/` folder to a USB drive or Google Drive now and then. The copies
+  are on the same PC as the data until you do.
+- Test a restore once on a spare copy before you rely on it.
 
 ## What works now
 
@@ -137,6 +153,8 @@ To stop the app, close the black window or press Ctrl+C in it.
   list). They show in the Inventory product form and can print on a label.
 - Platform console: the super admin makes tenants, sets their apps, suspends and
   restarts them, and edits their contact details and custom fields.
+- Backups: one automatic copy a day, a manual copy, and a restore from the screen.
+- A default password must be changed at the first login.
 
 Not built yet: shift/cash reconciliation screen, stocktake sessions, goods receipt
 list, one database per tenant on a shared hosted server, encrypted backup file
@@ -192,8 +210,8 @@ src/util.js          ids, PIN hashing, money, cost code, TOTP, CSV
 public/index.html    the rail, the work column and the detail column
 public/app.js        screen logic for every app
 public/receipt.html  printable 60 mm receipt
+src/backup.js        daily backup, manual backup and the live restore
 scripts/smoke.js     end-to-end test of the main flow
-scripts/backup.js    database backup
 start-windows.bat    double-click launcher
 ```
 

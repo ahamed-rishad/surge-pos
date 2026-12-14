@@ -47,19 +47,47 @@ async function renderBill(id) {
       if (l.kind === 'credit') {
         return `<tr><td>${esc(l.description)}</td><td class="num">${money(l.selling_price * l.qty, s.currency)}</td></tr>`;
       }
+      // A returned piece is money back, so the receipt shows it as a plain value.
+      const unit = l.kind === 'return' ? Math.abs(l.selling_price) : l.selling_price;
       const was =
         l.kind === 'sale' && l.marked_price && l.marked_price !== l.selling_price
           ? `<br><span class="small muted">Was ${money(l.marked_price, s.currency)}</span>`
           : '';
       return `<tr><td>${esc(l.description)}<br><span class="small">${esc(l.qty)} × ${money(
-        l.selling_price,
+        unit,
         s.currency
-      )}</span>${was}</td><td class="num">${money(l.selling_price * l.qty, s.currency)}</td></tr>`;
+      )}</span>${was}</td><td class="num">${money(unit * l.qty, s.currency)}</td></tr>`;
     })
     .join('');
 
   const paid = bill.payments.reduce((sum, p) => sum + p.amount, 0);
   const change = paid - bill.total;
+  // An exchange that gives money back prints the refund, never a negative payable.
+  const refunded = bill.total < 0;
+  const returnedValue = bill.lines
+    .filter((l) => l.kind === 'return')
+    .reduce((sum, l) => sum + Math.abs(l.selling_price) * l.qty, 0);
+  const newValue = bill.lines
+    .filter((l) => l.kind !== 'return')
+    .reduce((sum, l) => sum + l.selling_price * l.qty, 0);
+  const paymentRows = bill.payments
+    .map((p) => {
+      const name = p.method === 'card' ? 'Card' : 'Cash';
+      const label = p.amount < 0 ? name + ' refunded' : name;
+      return `<tr><td>${esc(label)}</td><td class="num">${money(Math.abs(p.amount), s.currency)}</td></tr>`;
+    })
+    .join('');
+  const totalRows = isReturn
+    ? `<tr><td>Returned pieces</td><td class="num">${money(returnedValue, s.currency)}</td></tr>
+      ${newValue ? `<tr><td>New pieces</td><td class="num">${money(newValue, s.currency)}</td></tr>` : ''}
+      ${
+        refunded
+          ? `<tr><td class="total">Refunded to customer</td><td class="num total">${money(-bill.total, s.currency)}</td></tr>`
+          : `<tr><td class="total">Payable</td><td class="num total">${money(bill.total, s.currency)}</td></tr>`
+      }`
+    : `<tr><td>Marked total</td><td class="num">${money(bill.subtotal, s.currency)}</td></tr>
+      <tr><td>Discount</td><td class="num">${money(bill.discount_total, s.currency)}</td></tr>
+      <tr><td class="total">Payable</td><td class="num total">${money(bill.total, s.currency)}</td></tr>`;
   const loyalty = bill.loyalty && bill.loyalty.status !== 'void' ? bill.loyalty : null;
 
   let credits = '';
@@ -88,12 +116,11 @@ async function renderBill(id) {
     <table>${rows}</table>
     <hr>
     <table>
-      <tr><td>Marked total</td><td class="num">${money(bill.subtotal, s.currency)}</td></tr>
-      <tr><td>Discount</td><td class="num">${money(bill.discount_total, s.currency)}</td></tr>
-      <tr><td class="total">Payable</td><td class="num total">${money(bill.total, s.currency)}</td></tr>
-      ${bill.payments.map((p) => `<tr><td>${esc(p.method)}</td><td class="num">${money(p.amount, s.currency)}</td></tr>`).join('')}
+      ${totalRows}
+      ${paymentRows}
       ${change > 0 ? `<tr><td>Change</td><td class="num">${money(change, s.currency)}</td></tr>` : ''}
     </table>
+    ${refunded ? '<div class="center"><strong>Money was refunded to the customer.</strong></div>' : ''}
     ${bill.number ? barcodeBlock(bill.number, '') : ''}
     ${loyaltyBlock}
     ${credits}

@@ -47,10 +47,20 @@ async function platformCall(path, { method = 'GET', body } = {}) {
   return { status: res.status, data };
 }
 
-async function login(username, pin) {
+// A first start makes default passwords, so the first use of each login sets a new one.
+const PINS = { owner: '1234', manager: '2222', cashier: '3333' };
+
+async function login(username) {
   cookie = '';
+  const pin = PINS[username];
   const res = await call('/login', { method: 'POST', body: { username, pin } });
   if (res.status !== 200) throw new Error('login failed for ' + username + ': ' + JSON.stringify(res.data));
+  if (res.data.user.must_change_password) {
+    const next = pin + '9';
+    const changed = await call('/users/me/password', { method: 'POST', body: { current_password: pin, password: next } });
+    if (changed.status !== 200) throw new Error('password change failed: ' + JSON.stringify(changed.data));
+    PINS[username] = next;
+  }
   return res.data.user;
 }
 
@@ -74,7 +84,7 @@ function settingValue(key) {
 
 const server = spawn(process.execPath, ['server.js'], {
   cwd: path.resolve(import.meta.dirname, '..'),
-  env: { ...process.env, PORT: String(PORT), POS_DATA_DIR: DIR },
+  env: { ...process.env, PORT: String(PORT), POS_DATA_DIR: DIR, POS_BACKUP_DIR: path.join(DIR, 'backups') },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 server.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
@@ -94,8 +104,32 @@ try {
     await wait(100);
   }
 
-  const admin = await login('owner', '1234');
+  // A first start cannot keep the default passwords.
+  const firstStart = await call('/login', { method: 'POST', body: { username: 'owner', pin: '1234' } });
+  check(
+    'the first start asks for a new password',
+    firstStart.data.user?.must_change_password === true,
+    JSON.stringify(firstStart.data)
+  );
+  const blocked = await call('/products');
+  check('the shop waits until the password changes', blocked.status === 403, blocked.status);
+  const changedOwner = await call('/users/me/password', {
+    method: 'POST',
+    body: { current_password: '1234', password: '4321' },
+  });
+  check('the owner sets a new password', changedOwner.status === 200, JSON.stringify(changedOwner.data));
+  PINS.owner = '4321';
+
+  const admin = await login('owner');
   check('admin logs in', admin.role === 'admin');
+  check('the new password clears the first-start step', admin.must_change_password === false);
+
+  const firstInfo = await call('/backups');
+  check(
+    'a backup runs on the first start of the day',
+    firstInfo.status === 200 && firstInfo.data.files.length >= 1 && firstInfo.data.last_reason === 'auto',
+    JSON.stringify(firstInfo.data && firstInfo.data.last_reason)
+  );
 
   const boot = await call('/bootstrap');
   const types = boot.data.item_types;
@@ -104,14 +138,14 @@ try {
   const trousers = types.find((t) => t.name === 'Trousers');
 
   // A cashier cannot create products.
-  await login('cashier', '3333');
+  await login('cashier');
   const denied = await call('/products', {
     method: 'POST',
     body: { item_type_id: trousers.id, custom_name: 'Nope', sizes: [{ size: '32', qty: 1 }] },
   });
   check('cashier cannot add a product', denied.status === 403, JSON.stringify(denied.data));
 
-  await login('owner', '1234');
+  await login('owner');
   const made = await call('/products', {
     method: 'POST',
     body: {
@@ -197,7 +231,7 @@ try {
   const moves = await call('/stock/moves?sku_id=' + addSize.data.sku.id);
   check('the ledger keeps both moves', moves.data.length === 2, JSON.stringify(moves.data));
 
-  await login('cashier', '3333');
+  await login('cashier');
   const bill = await call('/bills', { method: 'POST', body: {} });
   check('cashier opens a bill', bill.status === 200 && bill.data.status === 'open');
 
@@ -270,7 +304,7 @@ try {
   check('a return with no new item issues a voucher', voucher.status === 200 && voucher.data.voucher.amount === 200000, JSON.stringify(voucher.data));
 
   // A bill below the voucher value is refused.
-  await login('owner', '1234');
+  await login('owner');
   const cheap = await call('/products', {
     method: 'POST',
     body: { item_type_id: trousers.id, custom_name: 'Cufflink box', cost: '150', target_price: '500', sizes: [{ size: 'One', qty: 2 }] },
@@ -282,7 +316,7 @@ try {
   });
   const bigSku = big.data.skus[0];
 
-  await login('cashier', '3333');
+  await login('cashier');
   const smallBill = await call('/bills', { method: 'POST', body: {} });
   await call('/bills/' + smallBill.data.id + '/scan', { method: 'POST', body: { code: cheapSku.code } });
   const small = (await call('/bills/' + smallBill.data.id)).data;
@@ -320,7 +354,7 @@ try {
   check('the used voucher is no longer outstanding', vouchers.data.length === 0, JSON.stringify(vouchers.data));
 
   // An exchange can pay money back: a dear piece out, a cheap piece in.
-  await login('owner', '1234');
+  await login('owner');
   const dearBuy = (await call('/bills', { method: 'POST', body: {} })).data;
   await call('/bills/' + dearBuy.id + '/scan', { method: 'POST', body: { code: bigSku.code } });
   const dearClosed = await call('/bills/' + dearBuy.id + '/close', { method: 'POST', body: {} });
@@ -364,7 +398,7 @@ try {
   check('a bill can be held with a name', holdRes.data.status === 'held' && holdRes.data.lines.length === 1);
 
   // Reports and labels.
-  await login('manager', '2222');
+  await login('manager');
   const report = await call('/reports/day');
   check('day report returns totals', report.status === 200 && report.data.total > 0, JSON.stringify(report.data.total));
   const labels = await fetch(base + '/api/labels.csv', { headers: { cookie } });
@@ -372,12 +406,12 @@ try {
   check('label CSV has a header row with copies', csv.includes('sku_code') && csv.includes('copies'), csv.slice(0, 120));
 
   // Cashier cannot export labels.
-  await login('cashier', '3333');
+  await login('cashier');
   const noLabels = await call('/labels.csv');
   check('cashier cannot export labels', noLabels.status === 403, noLabels.status);
 
   // Audit log exists.
-  await login('admin'.replace('admin', 'owner'), '1234');
+  await login('owner');
   const audit = await call('/reports/audit');
   check('audit log recorded the sale', audit.status === 200 && audit.data.rows.length > 0, audit.status);
   const auditFiltered = await call('/reports/audit?action=bill_closed');
@@ -396,6 +430,18 @@ try {
 
   const superRes = await platformCall('/login', { method: 'POST', body: { username: 'superadmin', pin: '9999' } });
   check('super admin logs in', superRes.status === 200 && superRes.data.user.role === 'super', JSON.stringify(superRes.data));
+  check(
+    'the super admin must change the default password',
+    superRes.data.user.must_change_password === true,
+    JSON.stringify(superRes.data.user)
+  );
+  const blockedPlatform = await platformCall('/tenants');
+  check('the platform waits until the password changes', blockedPlatform.status === 403, blockedPlatform.status);
+  const superChanged = await platformCall('/me/password', {
+    method: 'POST',
+    body: { current_password: '9999', password: '9998' },
+  });
+  check('the super admin sets a new password', superChanged.status === 200, JSON.stringify(superChanged.data));
 
   const apps = await platformCall('/apps');
   check('app catalog lists inventory, pos and labels', apps.status === 200 && apps.data.length === 3, JSON.stringify(apps.data));
@@ -452,12 +498,21 @@ try {
     body: { settings: { pos_title: 'Test Shop Sell' } },
   });
   check('the super admin saves a Sell title', titled.status === 200 && titled.data.settings.pos_title === 'Test Shop Sell', JSON.stringify(titled.data.settings));
-  await login('owner', '1234');
+  await login('owner');
   const titledBoot = await call('/bootstrap');
   check('the shop reads the Sell title', titledBoot.data.tenant.pos_title === 'Test Shop Sell', JSON.stringify(titledBoot.data.tenant));
   /* --------------------------- data control ----------------------------- */
   const dc = await platformCall('/data');
   check('the super admin reads the data counts', dc.status === 200 && typeof dc.data.counts.bills === 'number', dc.status);
+  const beforeClear = await platformCall('/data');
+  const preClear = await call('/backups/run', { method: 'POST' });
+  check('the owner makes a backup', preClear.status === 200 && !!preClear.data.backup.file, JSON.stringify(preClear.data));
+  const backupList = await call('/backups');
+  check(
+    'the backup list shows the new file',
+    backupList.data.files.some((f) => f.file === preClear.data.backup.file),
+    JSON.stringify(backupList.data.files)
+  );
   const stockOnly = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['stock'], confirm: 'DELETE' } });
   check('a stock clear is refused while bills use the items', stockOnly.status === 400, JSON.stringify(stockOnly.data));
   const noConfirm = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['audit'] } });
@@ -492,16 +547,27 @@ try {
     settingValue('bill_counter') === '0' && settingValue('stock_counter') === '0' && settingValue('sku_counter') === '100000',
     [settingValue('bill_counter'), settingValue('stock_counter'), settingValue('sku_counter')].join('/')
   );
+  // Used approval codes have their own check box, so a sales and stock clear keeps them.
+  const leftovers = ['bill_lines', 'payments', 'vouchers', 'loyalty_credits', 'skus', 'stock_moves', 'op_log'];
+  const leftCounts = {};
+  {
+    const db = new DatabaseSync(path.join(DIR, 'pos.db'));
+    for (const table of leftovers) leftCounts[table] = Number(db.prepare('SELECT COUNT(*) AS c FROM ' + table).get().c || 0);
+    db.close();
+  }
+  check('no line, payment, voucher or queue row is left behind', leftovers.every((t) => leftCounts[t] === 0), JSON.stringify(leftCounts));
+
+  // A backup puts every record back, and it works while the app runs.
+  const restored = await call('/backups/restore', { method: 'POST', body: { file: preClear.data.backup.file } });
+  check('a backup restores', restored.status === 200, JSON.stringify(restored.data));
+  const afterRestore = await platformCall('/data');
   check(
-    'no line, payment or voucher is left behind',
-    ['bill_lines', 'payments', 'vouchers', 'loyalty_credits', 'sku'].every((table) => {
-      const db = new DatabaseSync(path.join(DIR, 'pos.db'));
-      const name = table === 'sku' ? 'skus' : table;
-      const n = Number(db.prepare('SELECT COUNT(*) AS c FROM ' + name).get().c || 0);
-      db.close();
-      return n === 0;
-    })
+    'the restore brings the records back',
+    afterRestore.status === 200 && afterRestore.data.counts.bills === beforeClear.data.counts.bills,
+    JSON.stringify(afterRestore.data && afterRestore.data.counts)
   );
+  const badRestore = await call('/backups/restore', { method: 'POST', body: { file: 'missing.db' } });
+  check('a missing backup is refused', badRestore.status === 400, badRestore.status);
 } catch (err) {
   console.error('Smoke run crashed:', err.message);
   failures++;

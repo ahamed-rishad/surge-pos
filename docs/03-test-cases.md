@@ -1,6 +1,6 @@
 # Surge POS — Test cases
 
-**Version:** 0.6
+**Version:** 0.8
 **Two parts:**
 - **Part A, technical tests (T-xx):** for you, the developer or platform owner. API, database and scripts.
 - **Part B, UAT (UAT-xx):** for the business. Plain steps a shop person can follow, with the expected result.
@@ -47,7 +47,7 @@ It must end with `All checks passed.`
 | T-03 | Wrong port in use | Start a second server on 3001 | It fails with `EADDRINUSE`. The first server still answers. |
 | T-04 | Data folder override | `POS_DATA_DIR=D:\T node server.js` | The start line shows `Data folder: D:\T`. A new `pos.db` appears there. |
 | T-05 | Fresh script | Stop the server, `npm run fresh`, start | The old file is copied to `backups/before-fresh-*.db` and removed. The shop starts empty and the bill counter is back to zero. |
-| T-06 | Backup | `npm run backup` | `backups/pos-<date>.db` is written. Old files beyond 30 are removed. |
+| T-06 | Backup | Start the app on a new day, or press Back up now | `backups/pos-<date>.db` is written. Old files beyond 30 are removed. |
 
 ### A2. Login and roles
 
@@ -110,7 +110,9 @@ It must end with `All checks passed.`
 | T-41 | Return already returned | Return the same line twice | The button is disabled and the API says it is not on the bill. |
 | T-42 | Exchange, customer pays | Return a cheaper piece, add a dearer one, close | The bill closes, the difference is paid, stock ±1. |
 | T-43 | Exchange, refund | Return a dearer piece, add a cheaper one, close with no payments | `200`. The bill total is negative, `refund` is the difference, one cash payment with a negative amount is stored, the returned piece is +1 in stock and the new piece is −1. |
-| T-43b | Refund must add up | Close the same exchange with a cash payment that is not the total | `400` "This exchange pays back X. Record the refund for that amount." Nothing is saved. |
+| T-43b | The server sets the refund | Close the same exchange with payments in the body, or with none | `200`. The server stores one cash refund for the whole negative total and ignores the payment amounts from the screen. |
+| T-43d | Refund receipt | Open `/receipt.html?id=<exchange bill id>` | The rows are `Returned pieces`, `New pieces`, `Refunded to customer` and `Cash refunded`, all as positive amounts. A line says "Money was refunded to the customer." No negative amount is printed. A mark total, discount and payable block is not shown. |
+| T-43e | Sale receipt unchanged | Open the receipt of a sale bill | `Marked total`, `Discount`, `Payable` and the payment rows. No refund line. |
 | T-43c | Sale cannot go negative | Try to close a sale bill below zero | `400` "The bill total cannot be negative. Add items or issue a voucher." |
 
 ### A7. Reports
@@ -134,7 +136,7 @@ It must end with `All checks passed.`
 | T-53 | Own account | My profile → new name and username | Both save, the login uses the new username. |
 | T-54 | Approval secret | Shop settings → Approval codes → New secret | The old code stops working after the app is updated. |
 
-### A9. Platform and data control (0.6)
+### A9. Platform and data control (0.6, revised in 0.7 and 0.8)
 
 | # | Case | Steps | Expected |
 | --- | --- | --- | --- |
@@ -147,6 +149,21 @@ It must end with `All checks passed.`
 | T-61 | Audit clear | Tick Audit only | The audit count drops to 1 (the clear itself is logged). |
 | T-62 | Shop still works after a clear | Log in as the owner | Inventory is empty and the Sell screen opens. No error. |
 | T-63 | Clear is super admin only | Call `/api/platform/data/reset` with a shop cookie | `401`. |
+
+### A10. Safeguards (0.8)
+
+| # | Case | Steps | Expected |
+| --- | --- | --- | --- |
+| T-64 | Forced password, shop user | Fresh start, `POST /api/login` `owner`/`1234`, then `GET /api/products` | The login returns `must_change_password: true`. The other call returns `403` "Choose your own password first." |
+| T-65 | The first password is not kept | In the same state, change to `1234` again | `400` "Choose a password that is not the default one." A new password, for example `4321`, returns `200` and clears the flag. |
+| T-66 | Forced password, super admin | Fresh start, platform login `superadmin`/`9999`, then `GET /api/platform/tenants` | `must_change_password: true`, then `403`. After `/me/password` the tenants list answers. |
+| T-67 | Old database gets the rule | Start on a 0.7 `pos.db` whose owner still has `1234` | The owner's next login asks for a new password. A database where every default was changed is not asked. |
+| T-68 | Daily backup | Start the app on a day with no backup, then start again | One file `backups/pos-<date>.db` per day. `backup_last_reason` is `auto`. A second start on the same day makes no new file. |
+| T-69 | Manual backup and list | Shop settings → Backups → Back up now | A new file appears at the top of the list. `backup_last_reason` is `manual`. The folder path is shown. |
+| T-70 | Restore | Write a test bill, backup, clear the data, then restore that file | The bill is back. The shop reloads and stays logged in. A file `pos-<date>.db` with `before-restore` is in the folder. |
+| T-71 | Restore safety | `POST /api/backups/restore` with `{file:"missing.db"}` | `400` "That backup file is not in the backup folder." Nothing changes. |
+| T-72 | Restore is owner only | `GET /api/backups` as the cashier | `403`. |
+| T-73 | A clear leaves no row | Clear bills and stock, then count `bill_lines`, `payments`, `vouchers`, `loyalty_credits`, `skus`, `stock_moves`, `op_log` | Every count is 0. Used approval codes stay unless that box is ticked. |
 
 ---
 
@@ -251,14 +268,26 @@ Each case: **Do** the steps, then check the **Expected**.
 | UAT-49 | Power cut | Pull the power while the app is open, then start again | The last closed bill is still there. No half bill in the reports. |
 | UAT-50 | Old page after an update | Update the app, open the page | Some screens may look old. Ctrl+F5 fixes it. |
 
+### B10. Backups and first start (0.8)
+
+| # | Case | Do | Expected |
+| --- | --- | --- | --- |
+| UAT-51 | First start asks for a password | Log in on a new installation with `owner` / `1234` | A box asks for the current and the new password. The shop does not open until it is set. The two new passwords must match. |
+| UAT-52 | The shop opens after the change | Set a new password | The Sell screen opens. Log out and log in with the new password. |
+| UAT-53 | The backup is there | Shop settings → Backups | The folder, **Last backup** with the date, and at least one file in the list. |
+| UAT-54 | A copy on demand | Press **Back up now** | "Backup saved: …" and the new file at the top of the list. |
+| UAT-55 | Restore after a mistake | Sell a test bill, press **Back up now**, delete the bill in Data control, then Backups → Restore the copy | The page reloads, the bill is back in Reports. |
+| UAT-56 | Restore asks first | Press Restore on a file | A box shows the date of the copy and says the current data is copied first. Cancel does nothing. |
+
 ---
 
-## Part C — Open issues in 0.7
+## Part C — Open issues in 0.8
 
 | # | Issue | Effect | Workaround |
 | --- | --- | --- | --- |
 | 1 | The shop user cannot delete a bill. | Deletes need the super admin. | Platform → Data control. |
-| 2 | A clear deletes the history, so the day report of an old date is empty. | By design. Make a backup before a clear. | README backup steps. |
+| 2 | A clear deletes the history, so the day report of an old date is empty. | By design. Make a backup before a clear. | Shop settings → Backups. |
+| 3 | The backups stay on the same PC. | A disk failure loses the shop and the copies. | Copy the `backups/` folder to a USB drive now and then. |
 
 ---
 

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { handleApi, HttpError } from './src/api.js';
 import { handlePlatform, PlatformError } from './src/platform.js';
 import { db, DATA_DIR } from './src/db.js';
+import { ensureDailyBackup } from './src/backup.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -92,7 +93,14 @@ const server = http.createServer(async (req, res) => {
       .prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1')
       .get(token);
     if (row) {
-      user = { id: row.id, name: row.name, username: row.username, role: row.role, scope: 'tenant' };
+      user = {
+        id: row.id,
+        name: row.name,
+        username: row.username,
+        role: row.role,
+        must_change_pin: row.must_change_pin,
+        scope: 'tenant',
+      };
       req.sessionToken = token;
     }
   }
@@ -103,7 +111,14 @@ const server = http.createServer(async (req, res) => {
       .prepare('SELECT p.* FROM platform_sessions s JOIN platform_users p ON p.id = s.user_id WHERE s.token = ? AND p.active = 1')
       .get(platformToken);
     if (row) {
-      platformUser = { id: row.id, name: row.name, username: row.username, role: 'super', scope: 'platform' };
+      platformUser = {
+        id: row.id,
+        name: row.name,
+        username: row.username,
+        role: 'super',
+        must_change_pin: row.must_change_pin,
+        scope: 'platform',
+      };
       req.platformToken = platformToken;
     }
   }
@@ -173,7 +188,19 @@ const server = http.createServer(async (req, res) => {
   serveStatic(res, url.pathname);
 });
 
+// One backup a day, on the first start of the day. Another try every half hour.
+function dailyBackup() {
+  try {
+    const made = ensureDailyBackup();
+    if (made) console.log('  Backup saved: ' + made.file);
+  } catch (err) {
+    console.error('  The backup did not run: ' + err.message);
+  }
+}
+
 server.listen(PORT, HOST, () => {
+  dailyBackup();
+  setInterval(dailyBackup, 30 * 60 * 1000).unref();
   console.log('');
   console.log('  Shop POS is running.');
   console.log('  Open this address in a browser:  http://localhost:' + PORT);

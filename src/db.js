@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hashPin, newId, nowIso, randomCode, randomSecret } from './util.js';
+import { hashPin, newId, nowIso, randomCode, randomSecret, verifyPin } from './util.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = process.env.POS_DATA_DIR || path.join(ROOT, 'data');
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   role TEXT NOT NULL,
   pin_hash TEXT NOT NULL,
+  must_change_pin INTEGER NOT NULL DEFAULT 0,
   totp_secret TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -202,6 +203,7 @@ CREATE TABLE IF NOT EXISTS platform_users (
   username TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   pin_hash TEXT NOT NULL,
+  must_change_pin INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -270,6 +272,11 @@ function hasColumn(table, column) {
   return rows.some((r) => r.name === column);
 }
 
+// A default password must not stay. Older databases get the same rule.
+if (!hasColumn('users', 'must_change_pin')) db.exec('ALTER TABLE users ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 0');
+if (!hasColumn('platform_users', 'must_change_pin')) {
+  db.exec('ALTER TABLE platform_users ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 0');
+}
 if (!hasColumn('stock_moves', 'stock_id')) db.exec('ALTER TABLE stock_moves ADD COLUMN stock_id TEXT');
 if (!hasColumn('products', 'stock_id')) db.exec('ALTER TABLE products ADD COLUMN stock_id TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS idx_moves_stock ON stock_moves(stock_id)');
@@ -474,12 +481,12 @@ function seed() {
   if (Number(hasUsers) === 0) {
     const created = nowIso();
     const insert = db.prepare(
-      'INSERT INTO users (id, username, name, role, pin_hash, totp_secret, active, created_at, updated_at) VALUES (?,?,?,?,?,?,1,?,?)'
+      'INSERT INTO users (id, username, name, role, pin_hash, must_change_pin, totp_secret, active, created_at, updated_at) VALUES (?,?,?,?,?,1,?,1,?,?)'
     );
     insert.run(newId('usr'), 'owner', 'Owner (Admin)', 'admin', hashPin('1234'), randomSecret(), created, created);
     insert.run(newId('usr'), 'manager', 'Manager', 'manager', hashPin('2222'), randomSecret(), created, created);
     insert.run(newId('usr'), 'cashier', 'Cashier', 'cashier', hashPin('3333'), null, created, created);
-    console.log('First run: users owner/1234, manager/2222, cashier/3333. Change the PINs in Admin.');
+    console.log('First run: users owner/1234, manager/2222, cashier/3333. Each one must set a new password.');
   }
 
   seedPlatform();
@@ -498,15 +505,33 @@ function seed() {
 
 seed();
 ensureOpeningStock();
+flagDefaultPasswords();
+
+// Any user who still has a default password must change it before the shop opens.
+function flagDefaultPasswords() {
+  if (getSetting('default_password_check') === '1') return;
+  const known = [['owner', '1234'], ['manager', '2222'], ['cashier', '3333']];
+  for (const [username, pin] of known) {
+    const row = db.prepare('SELECT id, pin_hash FROM users WHERE username = ?').get(username);
+    if (row && verifyPin(pin, row.pin_hash)) {
+      db.prepare('UPDATE users SET must_change_pin = 1 WHERE id = ?').run(row.id);
+    }
+  }
+  const superRow = db.prepare('SELECT id, pin_hash FROM platform_users WHERE username = ?').get('superadmin');
+  if (superRow && verifyPin('9999', superRow.pin_hash)) {
+    db.prepare('UPDATE platform_users SET must_change_pin = 1 WHERE id = ?').run(superRow.id);
+  }
+  setSetting('default_password_check', '1');
+}
 
 function seedPlatform() {
   const hasPlatform = db.prepare('SELECT COUNT(*) AS c FROM platform_users').get().c;
   if (Number(hasPlatform) === 0) {
     const created = nowIso();
     db.prepare(
-      'INSERT INTO platform_users (id, username, name, pin_hash, active, created_at, updated_at) VALUES (?,?,?,?,1,?,?)'
+      'INSERT INTO platform_users (id, username, name, pin_hash, must_change_pin, active, created_at, updated_at) VALUES (?,?,?,?,1,1,?,?)'
     ).run(newId('psu'), 'superadmin', 'Super Admin', hashPin('9999'), created, created);
-    console.log('Platform login: superadmin / PIN 9999. Change it in the platform console.');
+    console.log('Platform login: superadmin / 9999. It must set a new password at the first login.');
   }
 
   if (!getSetting('tenant_id')) {

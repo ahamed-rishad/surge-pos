@@ -1,7 +1,7 @@
 # Surge POS — Business owner guide
 
 **Who this is for:** the owner and the staff of the shop.
-**Version:** 0.6
+**Version:** 0.8
 
 This guide explains how to run the shop on the PC: selling, returns, stock, labels, reports and settings. Every action is done in the browser. Nothing needs the internet.
 
@@ -14,6 +14,8 @@ This guide explains how to run the shop on the PC: selling, returns, stock, labe
 2. Double-click the **Surge POS** shortcut (or `start-windows.bat` in the app folder). A black window opens. Leave it open.
 3. Open the browser and go to `http://localhost:3001`.
 4. Log in with your username and password.
+
+**First start only.** The shop is made with known passwords. After the first login the app asks you to choose your own password, and it does not open the shop until you do. Each user does this at their own first login.
 
 **Stop**
 Close the black window. Do not turn the PC off while a bill is open.
@@ -174,6 +176,7 @@ Use the day report every evening and write down the cash. Then take the cash out
 | **Users** | Add users, set their role, change their password, turn a user off. |
 | **Approval codes** | Give an approver a new code secret. Show the 6 digit codes status. |
 | **Item types** | The types of items, their sizes and whether they can be exchanged. |
+| **Backups** | The daily copies of the shop data, **Back up now**, and **Restore**. |
 
 Settings open **locked**. Press **Edit settings**, change what you need, then **Save**.
 
@@ -198,7 +201,7 @@ Settings open **locked**. Press **Edit settings**, change what you need, then **
 2. Count the cash and compare it with the report.
 3. Check the stock of fast items in **Inventory**.
 4. Press **Sell → Held bills** and clear old bills.
-5. Make a backup. Ask the shop technician for the command: `npm run backup`.
+5. Check the backup. The app makes one every morning by itself. Open **Shop settings → Backups** and look at **Last backup**. Press **Back up now** if you want a copy of right now.
 
 ---
 
@@ -213,5 +216,9 @@ Settings open **locked**. Press **Edit settings**, change what you need, then **
 | "That bill is not a sale" | You typed an exchange bill number. Use the original sale bill. |
 | The page freezes | Press Ctrl+F5. If that fails, restart the app. |
 | The password does not work | The owner sets a new one in **Shop settings → Users**. |
+| "Choose your own password first" | The login still has the known first password. Set your own in the box on the screen. |
+| "That backup file is not in the backup folder" | The copy was moved or deleted. Pick another file in **Shop settings → Backups**. |
 
 **Data mistakes.** The owner cannot delete a bill. The person who runs the system (the super admin) can delete one bill, one stock, or all the test data in **Platform → Data control**. Call them before you ask for a delete. A delete cannot be undone, so make a backup first.
+
+**A wrong delete or a wrong entry.** Open **Shop settings → Backups**, pick the copy from before the mistake, and press **Restore**. The app saves the current data as a copy first, so a restore can be undone the same way. The shop reloads with the old records.

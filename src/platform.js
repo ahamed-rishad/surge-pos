@@ -44,7 +44,14 @@ function needPlatform(user) {
 }
 
 function publicPlatformUser(user) {
-  return { id: user.id, name: user.name, username: user.username, role: 'super', scope: 'platform' };
+  return {
+    id: user.id,
+    name: user.name,
+    username: user.username,
+    role: 'super',
+    scope: 'platform',
+    must_change_password: !!user.must_change_pin,
+  };
 }
 
 function tenantRow(id) {
@@ -116,6 +123,11 @@ export async function handlePlatform(req, res, url, body, platformUser) {
 
   const me = needPlatform(platformUser);
 
+  // The first start makes a default super admin password. Change it before any work.
+  if (me.must_change_pin && !['/me', '/me/password', '/me/pin'].includes(path)) {
+    fail(403, 'Choose your own super admin password first.');
+  }
+
   if (path === '/me' && method === 'GET') {
     const tenantId = getSetting('tenant_id');
     const local = tenantId ? db.prepare('SELECT id, name, code FROM tenants WHERE id = ?').get(tenantId) : null;
@@ -151,7 +163,14 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     }
     const password = String(body.password ?? body.pin ?? '').trim();
     if (password.length < 4) fail(400, 'The new password needs 4 or more characters.');
-    db.prepare('UPDATE platform_users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(password), nowIso(), me.id);
+    if (me.must_change_pin && password === String(body.current_password ?? body.current_pin ?? '').trim()) {
+      fail(400, 'Choose a password that is not the default one.');
+    }
+    db.prepare('UPDATE platform_users SET pin_hash = ?, must_change_pin = 0, updated_at = ? WHERE id = ?').run(
+      hashPin(password),
+      nowIso(),
+      me.id
+    );
     return { ok: true };
   }
 
@@ -168,7 +187,11 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     if (!target) fail(404, 'User not found.');
     const password = String(body.password ?? '').trim();
     if (password.length < 4) fail(400, 'The password needs 4 or more characters.');
-    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(password), nowIso(), target.id);
+    db.prepare('UPDATE users SET pin_hash = ?, must_change_pin = 0, updated_at = ? WHERE id = ?').run(
+      hashPin(password),
+      nowIso(),
+      target.id
+    );
     return { ok: true };
   }
 
@@ -376,7 +399,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
            ORDER BY p.created_at DESC LIMIT 20`
       )
       .all();
-    return { counts, bills, stocks, products, data_dir: getSetting('data_dir', '') };
+    return { counts, bills, stocks, products };
   }
 
   // A bill, plus the returns and exchanges that were started from it.
@@ -395,7 +418,29 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     return out;
   }
 
-  // Delete bills with all the records they made. Nothing points at a missing bill after it.
+  // A record that points at a bill that is gone must not stay.
+  function purgeLoose() {
+    db.exec('DELETE FROM bill_lines WHERE bill_id NOT IN (SELECT id FROM bills)');
+    db.exec('DELETE FROM payments WHERE bill_id NOT IN (SELECT id FROM bills)');
+    db.exec('DELETE FROM stock_moves WHERE bill_id IS NOT NULL AND bill_id NOT IN (SELECT id FROM bills)');
+    db.exec('DELETE FROM vouchers WHERE source_bill_id IS NOT NULL AND source_bill_id NOT IN (SELECT id FROM bills)');
+    db.exec('DELETE FROM loyalty_credits WHERE bill_id NOT IN (SELECT id FROM bills)');
+    db.exec('DELETE FROM stock_moves WHERE sku_id NOT IN (SELECT id FROM skus)');
+    db.exec('DELETE FROM skus WHERE product_id NOT IN (SELECT id FROM products)');
+    db.exec('DELETE FROM products WHERE stock_id IS NOT NULL AND stock_id NOT IN (SELECT id FROM stocks)');
+  }
+
+  // The sync queue must match the records. A queue row for a deleted record would bring it back.
+  function purgeOrphanOps() {
+    db.exec("DELETE FROM op_log WHERE entity = 'bill' AND entity_id NOT IN (SELECT id FROM bills)");
+    db.exec("DELETE FROM op_log WHERE entity = 'stock_move' AND entity_id NOT IN (SELECT id FROM stock_moves)");
+    db.exec("DELETE FROM op_log WHERE entity = 'product' AND entity_id NOT IN (SELECT id FROM products)");
+    db.exec("DELETE FROM op_log WHERE entity = 'sku' AND entity_id NOT IN (SELECT code FROM skus)");
+    db.exec("DELETE FROM op_log WHERE entity = 'stock' AND entity_id NOT IN (SELECT id FROM stocks)");
+    db.exec("DELETE FROM op_log WHERE entity = 'item_type' AND entity_id NOT IN (SELECT id FROM item_types)");
+  }
+
+  // Delete bills with all the records they made. No record points at a missing bill after it.
   function deleteBills(list) {
     const ids = list.map((b) => b.id);
     if (!ids.length) return;
@@ -403,20 +448,16 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     // A voucher or credit spent on a deleted bill is free again, unless it came from a deleted bill too.
     db.prepare(
       `UPDATE vouchers SET status = 'issued', redeemed_bill_id = NULL, redeemed_at = NULL
-        WHERE redeemed_bill_id IN (${marks}) AND source_bill_id NOT IN (${marks})`
+        WHERE redeemed_bill_id IN (${marks})
+          AND (source_bill_id IS NULL OR source_bill_id NOT IN (${marks}))`
     ).run(...ids, ...ids);
     db.prepare(
       `UPDATE loyalty_credits SET status = 'issued', redeemed_bill_id = NULL, redeemed_at = NULL
         WHERE redeemed_bill_id IN (${marks}) AND bill_id NOT IN (${marks})`
     ).run(...ids, ...ids);
-    for (const id of ids) {
-      db.prepare('DELETE FROM stock_moves WHERE bill_id = ?').run(id);
-      db.prepare('DELETE FROM payments WHERE bill_id = ?').run(id);
-      db.prepare('DELETE FROM bill_lines WHERE bill_id = ?').run(id);
-      db.prepare('DELETE FROM vouchers WHERE source_bill_id = ?').run(id);
-      db.prepare('DELETE FROM loyalty_credits WHERE bill_id = ?').run(id);
-      db.prepare('DELETE FROM bills WHERE id = ?').run(id);
-    }
+    for (const id of ids) db.prepare('DELETE FROM bills WHERE id = ?').run(id);
+    purgeLoose();
+    purgeOrphanOps();
   }
 
   // Clear chosen groups of records. The login users, shop settings and item types stay.
@@ -433,8 +474,6 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     tx(() => {
       if (scopes.includes('sales')) {
         deleteBills(db.prepare('SELECT * FROM bills').all());
-        db.exec('DELETE FROM stock_moves WHERE bill_id IS NOT NULL');
-        db.exec('DELETE FROM payments');
         db.exec('DELETE FROM vouchers');
         db.exec('DELETE FROM loyalty_credits');
         setSetting('bill_counter', '0');
@@ -446,6 +485,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         db.exec('DELETE FROM products');
         db.exec('DELETE FROM stocks');
         db.exec('DELETE FROM goods_receipts');
+        purgeOrphanOps();
         setSetting('stock_counter', '0');
         setSetting('sku_counter', '100000');
         setSetting('opening_stock_done', '1');
@@ -459,6 +499,8 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         db.exec('DELETE FROM approvals');
         cleared.push('approvals');
       }
+      purgeLoose();
+      purgeOrphanOps();
     });
     audit(me, 'data_cleared', 'data', null, { scopes: cleared });
     return { ok: true, cleared };
@@ -505,6 +547,8 @@ export async function handlePlatform(req, res, url, body, platformUser) {
       if (products.length) db.prepare(`DELETE FROM products WHERE id IN (${marks})`).run(...products.map((p) => p.id));
       db.prepare('DELETE FROM stock_moves WHERE stock_id = ?').run(stock.id);
       db.prepare('DELETE FROM stocks WHERE id = ?').run(stock.id);
+      purgeLoose();
+      purgeOrphanOps();
     });
     audit(me, 'stock_deleted', 'stock', stock.id, { number: stock.number });
     return { ok: true };
@@ -525,6 +569,8 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         db.prepare(`DELETE FROM skus WHERE id IN (${smarks})`).run(...skus.map((s) => s.id));
       }
       db.prepare('DELETE FROM products WHERE id = ?').run(product.id);
+      purgeLoose();
+      purgeOrphanOps();
     });
     audit(me, 'product_deleted', 'product', product.id, { name: product.custom_name });
     return { ok: true };
