@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleApi, HttpError } from './src/api.js';
 import { handlePlatform, PlatformError } from './src/platform.js';
-import { db } from './src/db.js';
+import { db, DATA_DIR } from './src/db.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -177,7 +177,7 @@ server.listen(PORT, HOST, () => {
   console.log('');
   console.log('  Shop POS is running.');
   console.log('  Open this address in a browser:  http://localhost:' + PORT);
-  console.log('  Data folder: ' + path.join(ROOT, 'data'));
+  console.log('  Data folder: ' + DATA_DIR);
   console.log('  Stop the server: press Ctrl+C in this window.');
   console.log('');
 });

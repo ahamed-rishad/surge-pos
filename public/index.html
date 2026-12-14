@@ -41,7 +41,7 @@
             <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 16l-4-4 4-4" /><path d="M6 12h9" /></svg></span>
             <span class="lbl">Log out</span>
           </button>
-          <div class="rail-version">v0.5</div>
+          <div class="rail-version">v0.6</div>
         </div>
       </aside>
 
@@ -506,11 +506,17 @@
         <!-- PLATFORM -->
         <section class="view" id="view-platform">
           <div class="view-head">
-            <div><h1>Tenants</h1><p class="muted small">Make an instance, choose its apps, and control its fields and users.</p></div>
+            <div><h1>Platform console</h1><p class="muted small">Make an instance, choose its apps, and remove records you do not want.</p></div>
             <button id="tenant-new" class="primary">New tenant</button>
           </div>
+
+          <div class="tabs" id="plat-tabs">
+            <button class="tab active" data-tab="tenants">Tenants</button>
+            <button class="tab" data-tab="data">Data control</button>
+          </div>
+
           <div class="view-body">
-            <div class="tab-panel">
+            <div class="tab-panel" id="plat-tenants">
               <div class="panel">
                 <div class="table-wrap">
                   <table class="list">
@@ -521,6 +527,8 @@
                 <p id="tenant-msg" class="msg"></p>
               </div>
             </div>
+
+            <div class="tab-panel hidden" id="plat-data"></div>
           </div>
         </section>
       </main>

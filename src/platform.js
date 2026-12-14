@@ -1,5 +1,5 @@
 // Platform console: the super admin makes and controls tenant instances.
-import { db, tx, getSetting, tenantApps, setTenantApps, tenantFields } from './db.js';
+import { db, tx, getSetting, setSetting, audit, tenantApps, setTenantApps, tenantFields } from './db.js';
 import { hashPin, newId, nowIso, randomCode, verifyPin } from './util.js';
 
 const APP_CATALOG = [
@@ -334,6 +334,161 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     const f = db.prepare('SELECT * FROM tenant_fields WHERE id = ?').get(parts[1]);
     if (!f) fail(404, 'Field not found.');
     db.prepare('DELETE FROM tenant_fields WHERE id = ?').run(f.id);
+    return { ok: true };
+  }
+
+  /* ---------------------------- data control ------------------------------ */
+  // The super admin sees what is on this PC and can delete records.
+
+  if (path === '/data' && method === 'GET') {
+    const n = (sql) => Number(db.prepare(sql).get().c || 0);
+    const counts = {
+      bills: n('SELECT COUNT(*) AS c FROM bills'),
+      open_bills: n("SELECT COUNT(*) AS c FROM bills WHERE status = 'open'"),
+      sales: n("SELECT COUNT(*) AS c FROM bills WHERE kind = 'sale' AND status = 'closed'"),
+      returns: n("SELECT COUNT(*) AS c FROM bills WHERE kind = 'return' AND status = 'closed'"),
+      vouchers: n('SELECT COUNT(*) AS c FROM vouchers'),
+      loyalty: n('SELECT COUNT(*) AS c FROM loyalty_credits'),
+      products: n('SELECT COUNT(*) AS c FROM products'),
+      skus: n('SELECT COUNT(*) AS c FROM skus'),
+      stocks: n('SELECT COUNT(*) AS c FROM stocks'),
+      pieces: Number(db.prepare('SELECT COALESCE(SUM(qty),0) AS c FROM stock_moves').get().c || 0),
+      users: n('SELECT COUNT(*) AS c FROM users'),
+      approvals: n('SELECT COUNT(*) AS c FROM approvals'),
+      audit: n('SELECT COUNT(*) AS c FROM audit_log'),
+      item_types: n('SELECT COUNT(*) AS c FROM item_types'),
+    };
+    const bills = db
+      .prepare('SELECT id, number, kind, status, total, closed_at, created_at FROM bills ORDER BY created_at DESC LIMIT 20')
+      .all();
+    const stocks = db
+      .prepare(
+        `SELECT s.id, s.number, s.pieces, s.source, s.created_at,
+           (SELECT COUNT(*) FROM products p WHERE p.stock_id = s.id) AS items
+           FROM stocks s ORDER BY s.created_at DESC LIMIT 20`
+      )
+      .all();
+    const products = db
+      .prepare(
+        `SELECT p.id, p.custom_name, p.brand, p.marked_price, s.number AS stock_number,
+           (SELECT GROUP_CONCAT(k.code) FROM skus k WHERE k.product_id = p.id) AS codes
+           FROM products p LEFT JOIN stocks s ON s.id = p.stock_id
+           ORDER BY p.created_at DESC LIMIT 20`
+      )
+      .all();
+    return { counts, bills, stocks, products, data_dir: getSetting('data_dir', '') };
+  }
+
+  // Clear chosen groups of records. The login users, shop settings and item types stay.
+  if (path === '/data/reset' && method === 'POST') {
+    if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') fail(400, 'Type DELETE in the box to confirm.');
+    const scopes = Array.isArray(body.scopes) ? body.scopes.map((s) => String(s)) : [];
+    if (!scopes.length) fail(400, 'Choose what to delete.');
+    const cleared = [];
+    tx(() => {
+      if (scopes.includes('sales')) {
+        db.exec('DELETE FROM stock_moves WHERE bill_id IS NOT NULL');
+        db.exec('DELETE FROM payments');
+        db.exec('DELETE FROM bill_lines');
+        db.exec('DELETE FROM bills');
+        db.exec('DELETE FROM vouchers');
+        db.exec('DELETE FROM loyalty_credits');
+        db.exec('DELETE FROM approvals');
+        setSetting('bill_counter', '0');
+        cleared.push('sales');
+      }
+      if (scopes.includes('stock')) {
+        db.exec('DELETE FROM stock_moves');
+        db.exec('DELETE FROM skus');
+        db.exec('DELETE FROM products');
+        db.exec('DELETE FROM stocks');
+        setSetting('stock_counter', '0');
+        setSetting('sku_counter', '100000');
+        setSetting('opening_stock_done', '1');
+        cleared.push('stock');
+      }
+      if (scopes.includes('audit')) {
+        db.exec('DELETE FROM audit_log');
+        cleared.push('audit');
+      }
+      if (scopes.includes('approvals')) {
+        db.exec('DELETE FROM approvals');
+        cleared.push('approvals');
+      }
+    });
+    audit(me, 'data_cleared', 'data', null, { scopes: cleared });
+    return { ok: true, cleared };
+  }
+
+  // Delete one bill with its lines, payments and stock moves.
+  if (parts[0] === 'data' && parts[1] === 'bills' && parts[2] && method === 'DELETE') {
+    const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(parts[2]);
+    if (!bill) fail(404, 'Bill not found.');
+    tx(() => {
+      db.prepare('DELETE FROM stock_moves WHERE bill_id = ?').run(bill.id);
+      db.prepare('DELETE FROM payments WHERE bill_id = ?').run(bill.id);
+      db.prepare('DELETE FROM bill_lines WHERE bill_id = ?').run(bill.id);
+      db.prepare('DELETE FROM vouchers WHERE source_bill_id = ?').run(bill.id);
+      db.prepare('DELETE FROM loyalty_credits WHERE bill_id = ?').run(bill.id);
+      db.prepare('DELETE FROM bills WHERE id = ?').run(bill.id);
+    });
+    audit(me, 'bill_deleted', 'bill', bill.id, { number: bill.number });
+    return { ok: true };
+  }
+
+  // A stock with items on a bill cannot go: the sale history would break.
+  function guardHistory(skuIds, what) {
+    if (!skuIds.length) return;
+    const marks = skuIds.map(() => '?').join(',');
+    const used = Number(
+      db.prepare(`SELECT COUNT(*) AS c FROM bill_lines WHERE sku_id IN (${marks})`).get(...skuIds).c || 0
+    );
+    if (used) fail(400, 'This ' + what + ' has items on a bill. Delete the bills first.');
+  }
+
+  if (parts[0] === 'data' && parts[1] === 'stocks' && parts[2] && method === 'DELETE') {
+    const stock = db.prepare('SELECT * FROM stocks WHERE id = ?').get(parts[2]);
+    if (!stock) fail(404, 'Stock not found.');
+    const products = db.prepare('SELECT id FROM products WHERE stock_id = ?').all(stock.id);
+    const marks = products.map(() => '?').join(',');
+    const skus = products.length
+      ? db.prepare(`SELECT id FROM skus WHERE product_id IN (${marks})`).all(...products.map((p) => p.id))
+      : [];
+    guardHistory(
+      skus.map((s) => s.id),
+      'stock'
+    );
+    tx(() => {
+      if (skus.length) {
+        const smarks = skus.map(() => '?').join(',');
+        db.prepare(`DELETE FROM stock_moves WHERE sku_id IN (${smarks})`).run(...skus.map((s) => s.id));
+        db.prepare(`DELETE FROM skus WHERE id IN (${smarks})`).run(...skus.map((s) => s.id));
+      }
+      if (products.length) db.prepare(`DELETE FROM products WHERE id IN (${marks})`).run(...products.map((p) => p.id));
+      db.prepare('DELETE FROM stock_moves WHERE stock_id = ?').run(stock.id);
+      db.prepare('DELETE FROM stocks WHERE id = ?').run(stock.id);
+    });
+    audit(me, 'stock_deleted', 'stock', stock.id, { number: stock.number });
+    return { ok: true };
+  }
+
+  if (parts[0] === 'data' && parts[1] === 'products' && parts[2] && method === 'DELETE') {
+    const product = db.prepare('SELECT * FROM products WHERE id = ?').get(parts[2]);
+    if (!product) fail(404, 'Item not found.');
+    const skus = db.prepare('SELECT id FROM skus WHERE product_id = ?').all(product.id);
+    guardHistory(
+      skus.map((s) => s.id),
+      'item'
+    );
+    tx(() => {
+      if (skus.length) {
+        const smarks = skus.map(() => '?').join(',');
+        db.prepare(`DELETE FROM stock_moves WHERE sku_id IN (${smarks})`).run(...skus.map((s) => s.id));
+        db.prepare(`DELETE FROM skus WHERE id IN (${smarks})`).run(...skus.map((s) => s.id));
+      }
+      db.prepare('DELETE FROM products WHERE id = ?').run(product.id);
+    });
+    audit(me, 'product_deleted', 'product', product.id, { name: product.custom_name });
     return { ok: true };
   }
 

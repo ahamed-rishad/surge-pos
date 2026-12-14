@@ -1,5 +1,15 @@
 # Surge POS — local first
 
+Version 0.6. The super admin has a Data control tab in the Platform console: it
+shows how many bills, stocks, items, codes, users and audit rows are on the PC, it
+deletes one bill or one stock, and it clears whole groups (bills and returns, stocks
+and items, audit log, used approval codes). A stock or an item that is on a bill is
+protected. To start a new shop with no test data, stop the server and run
+`npm run fresh`: it saves the old database in `backups/` and makes an empty one on
+the next start. A clear resets the numbering, so the first bill is A000001 again.
+Three guides are in `docs/`: the technical guide, the business owner guide and the
+test cases.
+
 Version 0.5. A stock is one shipment and can hold many items, so one delivery is
 added in one go. The item list shows the stock number, filters by item type and
 sorts by name, newest stock or stock number. The stock pop-up edits the item

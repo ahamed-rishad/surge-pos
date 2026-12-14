@@ -392,6 +392,12 @@ dialog.dialog {
   .label { break-inside: avoid; }
 }
 
+/* ------------------------------ v0.6 additions --------------------------- */
+.data-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 10px 0 6px; }
+.data-cell { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 2px; }
+.data-cell strong { font-size: 18px; }
+button.primary.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+
 /* ------------------------------ v0.5 additions --------------------------- */
 
 body.no-detail .shell { grid-template-columns: auto minmax(0, 1fr); }

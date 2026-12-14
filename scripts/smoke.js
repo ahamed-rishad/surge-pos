@@ -410,6 +410,36 @@ try {
   await login('owner', '1234');
   const titledBoot = await call('/bootstrap');
   check('the shop reads the Sell title', titledBoot.data.tenant.pos_title === 'Test Shop Sell', JSON.stringify(titledBoot.data.tenant));
+  /* --------------------------- data control ----------------------------- */
+  const dc = await platformCall('/data');
+  check('the super admin reads the data counts', dc.status === 200 && typeof dc.data.counts.bills === 'number', dc.status);
+  const noConfirm = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['audit'] } });
+  check('a clear needs the DELETE word', noConfirm.status === 400, noConfirm.status);
+  const auditClear = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['audit'], confirm: 'DELETE' } });
+  check('the audit log clears', auditClear.status === 200 && auditClear.data.cleared.includes('audit'), JSON.stringify(auditClear.data));
+  // One stock delete: it either goes, or the bill history stops it.
+  const stockId = dc.data.stocks[0]?.id;
+  if (stockId) {
+    const one = await platformCall('/data/stocks/' + stockId, { method: 'DELETE' });
+    const okNow = one.status === 200;
+    const keptBecauseOfBills = one.status === 400 && /bill/i.test(String(one.data.error || ''));
+    check('a stock delete goes, or the bills stop it', okNow || keptBecauseOfBills, JSON.stringify(one.data));
+  }
+  const openBill = dc.data.bills.find((b) => b.status === 'open');
+  if (openBill) {
+    const del = await platformCall('/data/bills/' + openBill.id, { method: 'DELETE' });
+    check('the super admin deletes one bill', del.status === 200, del.status);
+  }
+  const wipe = await platformCall('/data/reset', { method: 'POST', body: { scopes: ['sales', 'stock'], confirm: 'DELETE' } });
+  check('sales and stock clear', wipe.status === 200, JSON.stringify(wipe.data));
+  const after = await platformCall('/data');
+  check(
+    'the counts are zero after the clear',
+    after.data.counts.bills === 0 && after.data.counts.products === 0 && after.data.counts.stocks === 0,
+    JSON.stringify(after.data.counts)
+  );
+  const stillShop = await call('/bootstrap');
+  check('the shop still opens after a clear', stillShop.status === 200 && stillShop.data.user.username === 'owner', stillShop.status);
 } catch (err) {
   console.error('Smoke run crashed:', err.message);
   failures++;

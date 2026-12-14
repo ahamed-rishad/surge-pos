@@ -120,7 +120,7 @@ const NAV = {
   labels: { label: 'Labels', icon: ICONS.labels },
   reports: { label: 'Reports', icon: ICONS.reports },
   admin: { label: 'Shop settings', icon: ICONS.admin },
-  platform: { label: 'Tenants', icon: ICONS.platform },
+  platform: { label: 'Platform', icon: ICONS.platform },
 };
 
 /* ------------------------------- boot ------------------------------------ */
@@ -191,6 +191,7 @@ function startPlatform(user) {
   $('#rail-sub').textContent = 'Platform console';
   buildRail();
   showView('platform');
+  showPlatTab('tenants');
   platformApi('/me').then((me) => {
     state.platformTenant = me.tenant || null;
     if (state.platformTenant?.code) $('#rail-sub').textContent = 'Platform · ' + state.platformTenant.code;
@@ -3072,6 +3073,175 @@ async function addField(e) {
   } catch (err) {
     $('#field-msg').textContent = err.message;
   }
+}
+
+/* ------------------------------ data control ------------------------------ */
+
+function showPlatTab(tab) {
+  $$('#plat-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  $('#plat-tenants')?.classList.toggle('hidden', tab !== 'tenants');
+  $('#plat-data')?.classList.toggle('hidden', tab !== 'data');
+  if (tab === 'data') loadDataPanel();
+}
+
+$$('#plat-tabs .tab').forEach((b) => b.addEventListener('click', () => showPlatTab(b.dataset.tab)));
+
+function dataCountsHtml(c) {
+  const rows = [
+    ['Bills (all)', c.bills],
+    ['Open bills', c.open_bills],
+    ['Sales closed', c.sales],
+    ['Returns and exchanges closed', c.returns],
+    ['Vouchers', c.vouchers],
+    ['Loyalty credits', c.loyalty],
+    ['Stocks (shipments)', c.stocks],
+    ['Items', c.products],
+    ['Item codes', c.skus],
+    ['Pieces in stock', c.pieces],
+    ['Shop users', c.users],
+    ['Item types', c.item_types],
+    ['Used approval codes', c.approvals],
+    ['Audit log rows', c.audit],
+  ];
+  return rows
+    .map(([label, value]) => `<div class="data-cell"><span class="muted small">${esc(label)}</span><strong>${esc(String(value ?? 0))}</strong></div>`)
+    .join('');
+}
+
+async function loadDataPanel() {
+  const el = $('#plat-data');
+  if (!el) return;
+  el.innerHTML = '<div class="panel"><p class="muted small">Reading the data…</p></div>';
+  let d;
+  try {
+    d = await platformApi('/data');
+  } catch (err) {
+    el.innerHTML = `<div class="panel"><p class="msg error">${esc(err.message)}</p></div>`;
+    return;
+  }
+  const billRows = d.bills.length
+    ? d.bills
+        .map(
+          (b) => `<tr>
+        <td class="mono">${esc(b.number || '(open)')}</td>
+        <td>${esc(b.kind === 'return' ? 'Return / exchange' : 'Sale')}</td>
+        <td>${esc(b.status)}</td>
+        <td class="num">${money(b.total)}</td>
+        <td class="muted small">${esc((b.closed_at || b.created_at || '').replace('T', ' ').slice(0, 16))}</td>
+        <td class="num"><button class="ghost danger-text data-del-bill" data-id="${esc(b.id)}" data-number="${esc(b.number || 'open bill')}">Delete</button></td>
+      </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="6" class="muted">No bills.</td></tr>';
+  const stockRows = d.stocks.length
+    ? d.stocks
+        .map(
+          (s) => `<tr>
+        <td class="mono">${esc(s.number)}</td>
+        <td class="num">${esc(String(s.items))} item(s)</td>
+        <td class="num">${esc(String(s.pieces))} piece(s)</td>
+        <td class="muted small">${esc((s.created_at || '').replace('T', ' ').slice(0, 16))}</td>
+        <td class="num"><button class="ghost danger-text data-del-stock" data-id="${esc(s.id)}" data-number="${esc(s.number)}">Delete</button></td>
+      </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="5" class="muted">No stocks.</td></tr>';
+  el.innerHTML = `
+    <div class="panel">
+      <div class="row between"><h2>What is on this PC</h2><button id="data-refresh" class="ghost">Refresh</button></div>
+      <div class="data-grid">${dataCountsHtml(d.counts)}</div>
+      <p class="muted small">Deleting cannot be undone. Make a backup first (see the README).</p>
+    </div>
+    <div class="panel">
+      <h2>Delete one record</h2>
+      <p class="muted small">A deleted bill also removes its stock moves, payments and any voucher it made.</p>
+      <h3>Bills</h3>
+      <div class="table-wrap"><table class="list">
+        <thead><tr><th>Number</th><th>Kind</th><th>Status</th><th class="num">Total</th><th>Date</th><th></th></tr></thead>
+        <tbody>${billRows}</tbody>
+      </table></div>
+      <h3>Stocks (shipments)</h3>
+      <p class="muted small">A stock with items on a bill cannot be deleted. Delete the bills first.</p>
+      <div class="table-wrap"><table class="list">
+        <thead><tr><th>Number</th><th class="num">Items</th><th class="num">Pieces</th><th>Date</th><th></th></tr></thead>
+        <tbody>${stockRows}</tbody>
+      </table></div>
+    </div>
+    <div class="panel">
+      <h2>Clear data</h2>
+      <p class="muted small">Use this to start again with no test data. Login users, item types and the business settings stay.</p>
+      <div class="row wrap">
+        <label class="check"><input type="checkbox" id="data-sales" checked /> Bills, returns, vouchers and loyalty credits</label>
+        <label class="check"><input type="checkbox" id="data-stock" checked /> Stocks, items and item codes</label>
+        <label class="check"><input type="checkbox" id="data-audit" /> Audit log</label>
+        <label class="check"><input type="checkbox" id="data-approvals" /> Used approval codes</label>
+      </div>
+      <label>Type DELETE to confirm <input id="data-confirm" autocomplete="off" placeholder="DELETE" /></label>
+      <div class="row">
+        <button id="data-clear" class="primary danger">Clear the selected data</button>
+      </div>
+      <p id="data-msg" class="msg"></p>
+    </div>`;
+  $('#data-refresh')?.addEventListener('click', loadDataPanel);
+  $$('.data-del-bill').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const go = await openAsk({
+        title: 'Delete bill ' + b.dataset.number + '?',
+        html: '<p>Its lines, payments and stock moves go too. This cannot be undone.</p>',
+        okText: 'Delete bill',
+      });
+      if (!go) return;
+      try {
+        await platformApi('/data/bills/' + b.dataset.id, { method: 'DELETE' });
+        toast('Bill deleted.');
+        loadDataPanel();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    })
+  );
+  $$('.data-del-stock').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const go = await openAsk({
+        title: 'Delete stock ' + b.dataset.number + '?',
+        html: '<p>Its items, item codes and stock moves go too. This cannot be undone.</p>',
+        okText: 'Delete stock',
+      });
+      if (!go) return;
+      try {
+        await platformApi('/data/stocks/' + b.dataset.id, { method: 'DELETE' });
+        toast('Stock deleted.');
+        loadDataPanel();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    })
+  );
+  $('#data-clear')?.addEventListener('click', async () => {
+    const msg = $('#data-msg');
+    const scopes = ['sales', 'stock', 'audit', 'approvals'].filter((k) => $('#data-' + k)?.checked);
+    if (!scopes.length) {
+      msg.textContent = 'Choose at least one group.';
+      return;
+    }
+    if (String($('#data-confirm')?.value || '').trim().toUpperCase() !== 'DELETE') {
+      msg.textContent = 'Type DELETE in the box to confirm.';
+      return;
+    }
+    const go = await openAsk({
+      title: 'Clear the selected data?',
+      html: `<p>This deletes ${esc(scopes.join(', '))}. It cannot be undone.</p>`,
+      okText: 'Clear the data',
+    });
+    if (!go) return;
+    try {
+      await platformApi('/data/reset', { body: { scopes, confirm: 'DELETE' } });
+      toast('Data cleared.');
+      loadDataPanel();
+    } catch (err) {
+      msg.textContent = err.message;
+    }
+  });
 }
 
 $('#tenant-new')?.addEventListener('click', () => {
