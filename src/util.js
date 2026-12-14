@@ -97,8 +97,9 @@ export function totp(secret, atMs = Date.now(), step = 30, digits = 6) {
 }
 
 export function totpWindowMatch(secret, code, atMs = Date.now()) {
+  // Phones and PCs can be some seconds apart. Try 3 steps either side (about 3 minutes).
   if (!secret || !/^\d{6}$/.test(String(code || ''))) return false;
-  for (const drift of [-1, 0, 1]) {
+  for (const drift of [-3, -2, -1, 0, 1, 2, 3]) {
     if (totp(secret, atMs + drift * 30000) === String(code)) return true;
   }
   return false;

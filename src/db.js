@@ -48,6 +48,19 @@ CREATE TABLE IF NOT EXISTS item_types (
   updated_at TEXT NOT NULL
 );
 
+-- A stock is one shipment: many items arrive together in it.
+CREATE TABLE IF NOT EXISTS stocks (
+  id TEXT PRIMARY KEY,
+  number TEXT NOT NULL UNIQUE,
+  supplier TEXT,
+  invoice_no TEXT,
+  note TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',
+  pieces INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS goods_receipts (
   id TEXT PRIMARY KEY,
   supplier TEXT,
@@ -251,6 +264,16 @@ CREATE TABLE IF NOT EXISTS op_log (
 );
 `);
 
+// Older databases get the new columns. Nothing else is touched.
+function hasColumn(table, column) {
+  const rows = db.prepare('PRAGMA table_info(' + table + ')').all();
+  return rows.some((r) => r.name === column);
+}
+
+if (!hasColumn('stock_moves', 'stock_id')) db.exec('ALTER TABLE stock_moves ADD COLUMN stock_id TEXT');
+if (!hasColumn('products', 'stock_id')) db.exec('ALTER TABLE products ADD COLUMN stock_id TEXT');
+db.exec('CREATE INDEX IF NOT EXISTS idx_moves_stock ON stock_moves(stock_id)');
+
 /* ------------------------------- settings -------------------------------- */
 
 export const DEFAULT_SETTINGS = {
@@ -270,7 +293,26 @@ export const DEFAULT_SETTINGS = {
   receipt_footer: 'Thank you. Exchange within 4 days with the receipt. Innerwear cannot be exchanged.',
   tax_note: 'Prices include all taxes.',
   low_stock: '3',
+  address_line1: '',
+  label_business_name: '',
 };
+
+// Settings the shop staff may edit in Shop settings, in order.
+export const SHOP_SETTING_KEYS = [
+  'business_name',
+  'phone',
+  'address',
+  'default_discount',
+  'marked_multiplier',
+  'exchange_days',
+  'low_stock',
+  'loyalty_pct',
+  'loyalty_min',
+  'receipt_footer',
+  'tax_note',
+  'label_business_name',
+  'cost_cipher',
+];
 
 export function getSetting(key, fallback = null) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -358,6 +400,7 @@ export function addStockMove(move) {
     deviceId(),
     nowIso()
   );
+  if (move.stock_id) db.prepare('UPDATE stock_moves SET stock_id = ? WHERE id = ?').run(move.stock_id, id);
   logOp('stock_move', id, 'insert', move);
   return id;
 }
@@ -454,6 +497,7 @@ function seed() {
 }
 
 seed();
+ensureOpeningStock();
 
 function seedPlatform() {
   const hasPlatform = db.prepare('SELECT COUNT(*) AS c FROM platform_users').get().c;
@@ -487,6 +531,45 @@ function seedPlatform() {
     setSetting('tenant_id', id);
     setTenantApps(id, ['inventory', 'pos', 'labels']);
   }
+}
+
+// Stock numbers are sequential: S-000001, S-000002 and so on.
+export function nextStockNumber() {
+  let n = Number(getSetting('stock_counter') || 0) + 1;
+  for (let i = 0; i < 99999; i++) {
+    const number = 'S-' + String(n).padStart(6, '0');
+    if (!db.prepare('SELECT id FROM stocks WHERE number = ?').get(number)) {
+      setSetting('stock_counter', String(n));
+      return number;
+    }
+    n++;
+  }
+  return 'S-' + randomCode(6);
+}
+
+// Put every item that was made before stocks existed into one opening stock.
+// It runs one time and keeps all data as it is.
+export function ensureOpeningStock() {
+  if (getSetting('opening_stock_done') === '1') return null;
+  const products = Number(db.prepare('SELECT COUNT(*) AS c FROM products').get().c);
+  const loose = Number(db.prepare('SELECT COUNT(*) AS c FROM stock_moves WHERE stock_id IS NULL').get().c);
+  if (!products && !loose) {
+    setSetting('opening_stock_done', '1');
+    return null;
+  }
+  const id = newId('stk');
+  const number = nextStockNumber();
+  const pieces = Number(
+    db.prepare('SELECT COALESCE(SUM(qty),0) AS q FROM stock_moves WHERE stock_id IS NULL').get().q
+  );
+  db.prepare(
+    "INSERT INTO stocks (id, number, supplier, invoice_no, note, source, pieces, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)"
+  ).run(id, number, '', '', 'Opening stock. Every item that was in the shop before stocks were grouped.', 'opening', pieces, null, nowIso());
+  db.prepare('UPDATE stock_moves SET stock_id = ? WHERE stock_id IS NULL').run(id);
+  db.prepare('UPDATE products SET stock_id = ? WHERE stock_id IS NULL').run(id);
+  setSetting('opening_stock_done', '1');
+  console.log('Opening stock ' + number + ' holds the items that were already in the shop.');
+  return id;
 }
 
 // Item codes are sequential and the code is the SKU primary key.

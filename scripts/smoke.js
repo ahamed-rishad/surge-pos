@@ -133,6 +133,43 @@ try {
   });
   check('a size with 0 pieces makes no stock', zeroSizes.status === 400, JSON.stringify(zeroSizes.data));
 
+  // One stock can hold many items.
+  const shipment = await call('/stocks', {
+    method: 'POST',
+    body: {
+      supplier: 'City Textiles',
+      invoice_no: 'INV-1',
+      items: [
+        { item_type_id: trousers.id, custom_name: 'Two item stock A', cost: '100', marked_price: '200', sizes: [{ size: '30', qty: 2 }] },
+        { item_type_id: trousers.id, custom_name: 'Two item stock B', cost: '100', marked_price: '200', sizes: [{ size: '32', qty: 1 }, { size: '34', qty: 2 }] },
+      ],
+    },
+  });
+  check('one stock takes many items', shipment.status === 200 && shipment.data.items.length === 2, JSON.stringify(shipment.data));
+  check('a stock gets a number and a piece count', /^S-\d{6}$/.test(shipment.data.number) && shipment.data.pieces === 5, JSON.stringify(shipment.data));
+  check(
+    'pieces are linked to the stock',
+    shipment.data.items.flatMap((i) => i.skus).every((s) => s.id === s.code),
+    JSON.stringify(shipment.data.items)
+  );
+  const stockList = await call('/stocks');
+  check('the stock list shows the new stock', stockList.data.some((s) => s.id === shipment.data.stock_id), JSON.stringify(stockList.data));
+  const oneStock = await call('/stocks/' + shipment.data.stock_id);
+  check('a stock reads its items back', oneStock.status === 200 && oneStock.data.items.length === 2, JSON.stringify(oneStock.data));
+  const skuByType = await call('/skus?type=' + trousers.id + '&sort=added');
+  check('the item list filters by item type', skuByType.data.length > 0 && skuByType.data.every((r) => r.item_type_id === trousers.id));
+
+  const imported = await call('/stock/import', {
+    method: 'POST',
+    body: {
+      supplier: 'Import Co',
+      csv: 'item_type,custom_name,size,quantity,cost,marked_price\nTrousers,Imported chino,30,2,1000,2000\nTrousers,Imported chino,32,1,1000,2000\nShirts,Imported shirt,M,3,800,1500\n',
+    },
+  });
+  check('a CSV import becomes one stock', imported.status === 200 && /^S-\d{6}$/.test(imported.data.number) && imported.data.pieces === 6, JSON.stringify(imported.data));
+  const importTemplate = await call('/stock/import-template');
+  check('the import template downloads', importTemplate.status === 200 && importTemplate.data.csv.includes('item_type'));
+
   const prod = await call('/products?q=slim');
   check('target price sets marked price to 2500', prod.data[0].marked_price === 250000, prod.data[0].marked_price);
   check('cost is hidden from non-admins', prod.data[0].cost === 1500 * 100);
@@ -297,7 +334,15 @@ try {
   // Audit log exists.
   await login('admin'.replace('admin', 'owner'), '1234');
   const audit = await call('/reports/audit');
-  check('audit log recorded the sale', audit.status === 200 && audit.data.length > 0, audit.status);
+  check('audit log recorded the sale', audit.status === 200 && audit.data.rows.length > 0, audit.status);
+  const auditFiltered = await call('/reports/audit?action=bill_closed');
+  check('the audit log filters by action', auditFiltered.data.rows.length > 0 && auditFiltered.data.rows.every((r) => r.action === 'bill_closed'));
+  const custom = await call('/reports/custom?kind=by_day');
+  check('a custom report returns rows and columns', custom.status === 200 && Array.isArray(custom.data.rows) && custom.data.columns.length > 0, JSON.stringify(custom.data));
+
+  // The owner never needs an approval code.
+  const ownerVoid = await call('/bills/' + closeVoucher.data.bill.id + '/void', { method: 'POST', body: { reason: 'owner test' } });
+  check('the owner voids a bill without a code', ownerVoid.status === 200, JSON.stringify(ownerVoid.data));
 
   /* ------------------------------ platform ------------------------------ */
 

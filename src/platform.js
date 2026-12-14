@@ -1,5 +1,5 @@
 // Platform console: the super admin makes and controls tenant instances.
-import { db, tx, tenantApps, setTenantApps, tenantFields } from './db.js';
+import { db, tx, getSetting, tenantApps, setTenantApps, tenantFields } from './db.js';
 import { hashPin, newId, nowIso, randomCode, verifyPin } from './util.js';
 
 const APP_CATALOG = [
@@ -117,15 +117,58 @@ export async function handlePlatform(req, res, url, body, platformUser) {
   const me = needPlatform(platformUser);
 
   if (path === '/me' && method === 'GET') {
-    return { user: publicPlatformUser(me), apps: APP_CATALOG };
+    const tenantId = getSetting('tenant_id');
+    const local = tenantId ? db.prepare('SELECT id, name, code FROM tenants WHERE id = ?').get(tenantId) : null;
+    return { user: publicPlatformUser(me), apps: APP_CATALOG, tenant: local || null };
   }
 
-  if (path === '/me/pin' && method === 'POST') {
+  if (path === '/me/account' && method === 'POST') {
     const row = db.prepare('SELECT * FROM platform_users WHERE id = ?').get(me.id);
-    if (!verifyPin(String(body.current_pin || '').trim(), row.pin_hash)) fail(400, 'The current PIN is wrong.');
-    const pin = String(body.pin || '').trim();
-    if (pin.length < 4) fail(400, 'The new PIN needs at least 4 digits.');
-    db.prepare('UPDATE platform_users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(pin), nowIso(), me.id);
+    const name = body.name !== undefined ? String(body.name).trim() : row.name;
+    if (!name) fail(400, 'A name is needed.');
+    let username = row.username;
+    if (body.username !== undefined && String(body.username).trim().toLowerCase() !== row.username) {
+      const wanted = String(body.username).trim().toLowerCase();
+      if (!/^[a-z0-9._-]{3,24}$/.test(wanted)) {
+        fail(400, 'A username needs 3 to 24 letters, numbers, dots, dashes or underscores.');
+      }
+      if (db.prepare('SELECT id FROM platform_users WHERE username = ?').get(wanted)) fail(400, 'That username is taken.');
+      username = wanted;
+    }
+    db.prepare('UPDATE platform_users SET name = ?, username = ?, updated_at = ? WHERE id = ?').run(
+      name.slice(0, 80),
+      username,
+      nowIso(),
+      me.id
+    );
+    return { user: publicPlatformUser({ ...row, name, username }) };
+  }
+
+  if ((path === '/me/password' || path === '/me/pin') && method === 'POST') {
+    const row = db.prepare('SELECT * FROM platform_users WHERE id = ?').get(me.id);
+    if (!verifyPin(String(body.current_password ?? body.current_pin ?? '').trim(), row.pin_hash)) {
+      fail(400, 'The current password is wrong.');
+    }
+    const password = String(body.password ?? body.pin ?? '').trim();
+    if (password.length < 4) fail(400, 'The new password needs 4 or more characters.');
+    db.prepare('UPDATE platform_users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(password), nowIso(), me.id);
+    return { ok: true };
+  }
+
+  /* ---------------------- shop users (super admin) ----------------------- */
+  // The super admin has full control over the shop users on this PC.
+  if (path === '/shop-users' && method === 'GET') {
+    return db
+      .prepare('SELECT id, username, name, role, active, totp_secret IS NOT NULL AS has_totp FROM users ORDER BY role, name')
+      .all();
+  }
+
+  if (parts[0] === 'shop-users' && parts[1] && parts[2] === 'password' && method === 'POST') {
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    if (!target) fail(404, 'User not found.');
+    const password = String(body.password ?? '').trim();
+    if (password.length < 4) fail(400, 'The password needs 4 or more characters.');
+    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(password), nowIso(), target.id);
     return { ok: true };
   }
 

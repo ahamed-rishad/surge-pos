@@ -11,6 +11,8 @@ import {
   setSetting,
   deviceId,
   nextSkuCode,
+  nextStockNumber,
+  SHOP_SETTING_KEYS,
   DEFAULT_SETTINGS,
   tenantContext,
   tenantApps,
@@ -54,7 +56,9 @@ function setting(key) {
 }
 
 function settingsObject() {
-  const out = {};
+  // The shop always sees a full set of values. Defaults come first, saved values win.
+  const out = { ...DEFAULT_SETTINGS };
+  delete out.device_id;
   const rows = db.prepare('SELECT key, value FROM settings').all();
   for (const r of rows) {
     if (r.key === 'device_id') continue;
@@ -63,18 +67,25 @@ function settingsObject() {
   return out;
 }
 
+// The owner runs the shop and never needs an approval code.
+// A manager can use their own code. A cashier can use an owner or manager code.
 function checkApproval(code, action, user) {
-  if (!code) fail(400, 'An approval code is needed.');
+  if (user.role === 'admin') {
+    audit(user, 'approval_owner', 'action', action, { note: 'the owner does not need a code' });
+    return user;
+  }
+  const clean = String(code || '').replace(/[^0-9]/g, '');
+  if (!clean) fail(400, 'An approval code is needed. Ask the owner or a manager.');
   const candidates = db
     .prepare("SELECT * FROM users WHERE role IN ('admin','manager') AND active = 1 AND totp_secret IS NOT NULL")
     .all();
   for (const c of candidates) {
-    if (!totpWindowMatch(c.totp_secret, code)) continue;
-    const used = db.prepare('SELECT id FROM approvals WHERE code = ? AND user_id = ?').get(String(code), c.id);
-    if (used) fail(400, 'That code was already used. Ask for a new one.');
+    if (!totpWindowMatch(c.totp_secret, clean)) continue;
+    const used = db.prepare('SELECT id FROM approvals WHERE code = ? AND user_id = ?').get(clean, c.id);
+    if (used) fail(400, 'That code was already used. Wait for the next code.');
     db.prepare('INSERT INTO approvals (id, code, user_id, action, used_at) VALUES (?,?,?,?,?)').run(
       newId('apv'),
-      String(code),
+      clean,
       c.id,
       action,
       nowIso()
@@ -82,7 +93,7 @@ function checkApproval(code, action, user) {
     audit(user, 'approval_used', 'action', action, { approved_by: c.name });
     return c;
   }
-  fail(400, 'Approval code is not valid.');
+  fail(400, 'That approval code is not valid. Check the clock on the phone and the PC, or ask for a new code.');
 }
 
 function publicUser(user) {
@@ -242,7 +253,7 @@ export async function handleApi(req, res, url, body, user) {
     const pin = String(body.pin || '').trim();
     const row = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
     const { verifyPin } = await import('./util.js');
-    if (!row || !verifyPin(pin, row.pin_hash)) fail(401, 'Wrong username or PIN.');
+    if (!row || !verifyPin(pin, row.pin_hash)) fail(401, 'Wrong username or password.');
     const token = newId('ses') + randomCode(10, 'abcdefghijkmnpqrstuvwxyz23456789');
     db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?,?,?)').run(token, row.id, nowIso());
     audit(row, 'login', 'user', row.id, { device: getSetting('device_code') });
@@ -374,81 +385,192 @@ export async function handleApi(req, res, url, body, user) {
     });
   }
 
-  if (path === '/products' && method === 'POST') {
-    need(user, 'manager');
-    const shop = requireApp('inventory');
-    const fieldErrors = customFieldErrors(body.custom || {}, shop.tenant.id);
-    if (fieldErrors.length) fail(400, fieldErrors.join(' '));
+  /* --------------------------- stock shipments ---------------------------- */
+  // A stock is one shipment. Many items can come in one stock.
+
+  function jsonOr(text, fallback) {
+    try {
+      return JSON.parse(text || '') || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function makeShipment(fields, who, source) {
+    const id = newId('stk');
+    const number = nextStockNumber();
+    db.prepare(
+      'INSERT INTO stocks (id, number, supplier, invoice_no, note, source, pieces, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
+    ).run(
+      id,
+      number,
+      String(fields.supplier || ''),
+      String(fields.invoice_no || ''),
+      String(fields.note || ''),
+      source || 'manual',
+      0,
+      who ? who.id : null,
+      nowIso()
+    );
+    logOp('stock', id, 'insert', { number, source: source || 'manual' });
+    return { id, number };
+  }
+
+  // One item of a shipment: the product, its sizes, and the pieces of each size.
+  function addItemToShipment(stock, body, who, errors) {
+    const name = String(body.custom_name || '').trim();
+    if (!name) {
+      errors.push('An item needs a name.');
+      return null;
+    }
     const type = db.prepare('SELECT * FROM item_types WHERE id = ?').get(String(body.item_type_id || ''));
-    if (!type) fail(400, 'Pick an item type.');
+    if (!type) {
+      errors.push(name + ': pick an item type.');
+      return null;
+    }
+    const fieldErrors = customFieldErrors(body.custom || {}, shopContext().tenant.id);
+    if (fieldErrors.length) {
+      errors.push(name + ': ' + fieldErrors.join(' '));
+      return null;
+    }
     const cost = parseMoney(body.cost);
     let marked = parseMoney(body.marked_price);
     if (!marked && body.target_price) {
       marked = Math.round(parseMoney(body.target_price) * getNumber('marked_multiplier', 1.25));
     }
-    if (marked <= 0) fail(400, 'Enter a marked price or a target price.');
-    // A size is only stocked when pieces are entered for it. 0 pieces makes no SKU.
+    if (marked <= 0) {
+      errors.push(name + ': enter a marked price or a target price.');
+      return null;
+    }
+    // A size is stock only when it has pieces.
     const sizes = (Array.isArray(body.sizes) ? body.sizes : [])
       .map((s) => ({ size: String(s.size || '').trim(), qty: Math.max(0, Math.round(Number(s.qty) || 0)) }))
       .filter((s) => s.size && s.qty > 0);
-    if (!sizes.length) fail(400, 'Add at least one size with pieces. A size with 0 pieces is not stock.');
+    if (!sizes.length) {
+      errors.push(name + ': add at least one size with pieces.');
+      return null;
+    }
     const productId = newId('prd');
+    db.prepare(
+      `INSERT INTO products (id, item_type_id, brand, origin, material, custom_name, cost, marked_price, custom, created_at, updated_at, device_id, stock_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      productId,
+      type.id,
+      String(body.brand || ''),
+      String(body.origin || ''),
+      String(body.material || ''),
+      name,
+      cost,
+      marked,
+      JSON.stringify(body.custom || {}),
+      nowIso(),
+      nowIso(),
+      deviceId(),
+      stock.id
+    );
+    logOp('product', productId, 'insert', { item_type_id: type.id, cost, marked_price: marked, stock_id: stock.id });
 
-    return tx(() => {
-      db.prepare(
-        `INSERT INTO products (id, item_type_id, brand, origin, material, custom_name, cost, marked_price, custom, created_at, updated_at, device_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-      ).run(
+    const created = [];
+    for (const s of sizes) {
+      // The sequential code is also the SKU primary key.
+      const code = nextSkuCode();
+      db.prepare('INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)').run(
+        code,
         productId,
-        type.id,
-        body.brand || '',
-        body.origin || '',
-        body.material || '',
-        body.custom_name || '',
-        cost,
-        marked,
-        JSON.stringify(body.custom || {}),
+        s.size,
+        code,
         nowIso(),
         nowIso(),
         deviceId()
       );
-      logOp('product', productId, 'insert', { item_type_id: type.id, cost, marked_price: marked });
+      logOp('sku', code, 'insert', { product_id: productId, size: s.size, code });
+      addStockMove({
+        sku_id: code,
+        qty: s.qty,
+        kind: 'receive',
+        reason: 'stock:' + stock.number,
+        user_id: who ? who.id : null,
+        stock_id: stock.id,
+      });
+      created.push({ id: code, code, size: s.size, qty: s.qty });
+    }
+    return { id: productId, name, skus: created };
+  }
 
-      const grId = newId('gr');
-      const hasQty = sizes.some((s) => Number(s.qty) > 0);
-      if (hasQty && body.supplier) {
-        db.prepare('INSERT INTO goods_receipts (id, supplier, invoice_no, received_on, created_by, created_at) VALUES (?,?,?,?,?,?)').run(
-          grId,
-          body.supplier,
-          body.invoice_no || '',
-          nowIso().slice(0, 10),
-          user.id,
-          nowIso()
-        );
-      }
-
-      const created = [];
-      for (const s of sizes) {
-        const size = s.size;
-        // The sequential code is also the SKU primary key.
-        const code = nextSkuCode();
-        const skuId = code;
-        db.prepare('INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)').run(
-          skuId,
-          productId,
-          size,
-          code,
-          nowIso(),
-          nowIso(),
-          deviceId()
-        );
-        logOp('sku', skuId, 'insert', { product_id: productId, size, code });
-        addStockMove({ sku_id: skuId, qty: s.qty, kind: 'receive', reason: body.supplier ? 'goods_receipt' : null, user_id: user.id });
-        created.push({ id: skuId, code, size, qty: s.qty });
-      }
-      audit(user, 'product_created', 'product', productId, { name: body.custom_name, marked, cost });
-      return { id: productId, skus: created };
+  // One item in its own new stock. Kept for the single-item form.
+  if (path === '/products' && method === 'POST') {
+    need(user, 'manager');
+    requireApp('inventory');
+    return tx(() => {
+      const stock = makeShipment({ supplier: body.supplier, source: 'manual' }, user);
+      const errors = [];
+      const made = addItemToShipment(stock, body, user, errors);
+      if (!made) fail(400, errors.join(' ') || 'The item was not added.');
+      const pieces = made.skus.reduce((s, x) => s + x.qty, 0);
+      db.prepare('UPDATE stocks SET pieces = ? WHERE id = ?').run(pieces, stock.id);
+      audit(user, 'product_created', 'product', made.id, { name: made.name, stock: stock.number, pieces });
+      return { id: made.id, skus: made.skus, stock_id: stock.id, stock_number: stock.number };
     });
+  }
+
+  // A whole shipment in one go: supplier, invoice and many items.
+  if (path === '/stocks' && method === 'POST') {
+    need(user, 'manager');
+    requireApp('inventory');
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (!items.length) fail(400, 'Add at least one item to this stock.');
+    return tx(() => {
+      const stock = makeShipment(body, user, 'manual');
+      const errors = [];
+      const made = [];
+      for (const item of items) {
+        const row = addItemToShipment(stock, item, user, errors);
+        if (row) made.push(row);
+      }
+      if (!made.length) fail(400, errors.join(' ') || 'No item was added.');
+      const pieces = made.reduce((s, it) => s + it.skus.reduce((a, x) => a + x.qty, 0), 0);
+      db.prepare('UPDATE stocks SET pieces = ? WHERE id = ?').run(pieces, stock.id);
+      audit(user, 'stock_created', 'stock', stock.id, { number: stock.number, items: made.length, pieces });
+      return { stock_id: stock.id, number: stock.number, pieces, items: made, errors };
+    });
+  }
+
+  if (path === '/stocks' && method === 'GET') {
+    need(user);
+    requireApp('inventory');
+    return db
+      .prepare(
+        `SELECT s.*,
+                (SELECT COUNT(*) FROM products p WHERE p.stock_id = s.id) AS item_count
+           FROM stocks s ORDER BY s.created_at DESC LIMIT 300`
+      )
+      .all();
+  }
+
+  if (parts[0] === 'stocks' && parts[1] && parts.length === 2 && method === 'GET') {
+    need(user);
+    requireApp('inventory');
+    const stock = db.prepare('SELECT * FROM stocks WHERE id = ?').get(parts[1]);
+    if (!stock) fail(404, 'Stock not found.');
+    const sizesStmt = db.prepare('SELECT id, code, size FROM skus WHERE product_id = ? ORDER BY size');
+    const items = db
+      .prepare(
+        `SELECT p.*, t.name AS item_type FROM products p JOIN item_types t ON t.id = p.item_type_id
+          WHERE p.stock_id = ? ORDER BY p.custom_name`
+      )
+      .all(stock.id)
+      .map((p) => {
+        const row = {
+          ...p,
+          custom: jsonOr(p.custom, {}),
+          cost_code: costCode(p.cost, setting('cost_cipher')),
+          skus: sizesStmt.all(p.id).map((s) => ({ ...s, qty: stockOnHand(s.id) })),
+        };
+        if (user.role !== 'admin') delete row.cost;
+        return row;
+      });
+    return { ...stock, items };
   }
 
   /* -------------------------------- skus ---------------------------------- */
@@ -457,20 +579,45 @@ export async function handleApi(req, res, url, body, user) {
     requireApp('inventory');
     const raw = String(url.searchParams.get('q') || '').trim();
     const q = '%' + raw.toLowerCase() + '%';
+    const typeId = String(url.searchParams.get('type') || '').trim();
+    const sort = String(url.searchParams.get('sort') || 'name').trim();
+    const order =
+      sort === 'added'
+        ? 'p.created_at DESC, s.code DESC'
+        : sort === 'stock'
+          ? 'st.number DESC, p.custom_name COLLATE NOCASE'
+          : 'p.custom_name COLLATE NOCASE, s.size';
+    const where = [
+      `(upper(s.code) LIKE upper(?) OR lower(p.custom_name) LIKE ? OR lower(p.brand) LIKE ?
+        OR lower(p.material) LIKE ? OR lower(t.name) LIKE ? OR lower(s.size) LIKE ?)`,
+    ];
+    const args = [q, q, q, q, q, q];
+    if (typeId) {
+      where.push('t.id = ?');
+      args.push(typeId);
+    }
     const rows = db
       .prepare(
-        `SELECT s.id, s.code, s.size, s.product_id, p.custom_name, p.brand, p.material, p.marked_price, p.cost,
-                t.name AS item_type, t.exchangeable, t.id AS item_type_id
+        `SELECT s.id, s.code, s.size, s.product_id, s.created_at, p.stock_id, p.custom_name, p.brand,
+                p.custom, p.material, p.marked_price, p.cost, t.name AS item_type, t.exchangeable,
+                t.id AS item_type_id, st.number AS stock_number
            FROM skus s
            JOIN products p ON p.id = s.product_id
            JOIN item_types t ON t.id = p.item_type_id
-          WHERE upper(s.code) LIKE upper(?) OR lower(p.custom_name) LIKE ? OR lower(p.brand) LIKE ?
-                OR lower(p.material) LIKE ? OR lower(t.name) LIKE ? OR lower(s.size) LIKE ?
-          ORDER BY p.custom_name, s.size
-          LIMIT 100`
+           LEFT JOIN stocks st ON st.id = p.stock_id
+          WHERE ${where.join(' AND ')}
+          ORDER BY ${order}
+          LIMIT 500`
       )
-      .all(q, q, q, q, q, q);
-    return rows.map((r) => decorateSku(r, user));
+      .all(...args);
+    return rows.map((r) => {
+      const out = decorateSku(r, user);
+      out.created_at = r.created_at;
+      out.stock_id = r.stock_id || '';
+      out.stock_number = r.stock_number || '';
+      out.custom = jsonOr(r.custom, {});
+      return out;
+    });
   }
 
   if (path === '/sku-by-code' && method === 'GET') {
@@ -482,6 +629,7 @@ export async function handleApi(req, res, url, body, user) {
   }
 
   /* -------------------------------- stock --------------------------------- */
+  // Change the stock of one item and edit the item information in the same pop-up.
   if (path === '/stock/adjust' && method === 'POST') {
     need(user, 'manager');
     requireApp('inventory');
@@ -506,6 +654,28 @@ export async function handleApi(req, res, url, body, user) {
       }
     }
     if (!sku) fail(404, 'SKU not found.');
+    const product = db.prepare('SELECT * FROM products WHERE id = ?').get(sku.product_id);
+    if (!product) fail(404, 'Product not found.');
+
+    // The item information is editable here too.
+    const name = body.custom_name !== undefined ? String(body.custom_name).trim() : product.custom_name;
+    if (!name) fail(400, 'The item needs a name.');
+    const nextInfo = {
+      custom_name: name,
+      brand: body.brand !== undefined ? String(body.brand) : product.brand,
+      material: body.material !== undefined ? String(body.material) : product.material,
+      origin: body.origin !== undefined ? String(body.origin) : product.origin,
+      cost: user.role === 'admin' && body.cost !== undefined && String(body.cost).trim() !== '' ? parseMoney(body.cost) : product.cost,
+      marked_price:
+        body.marked_price !== undefined && String(body.marked_price).trim() !== ''
+          ? parseMoney(body.marked_price)
+          : product.marked_price,
+      item_type_id: body.item_type_id ? String(body.item_type_id) : product.item_type_id,
+      custom: body.custom !== undefined ? JSON.stringify(body.custom) : product.custom,
+    };
+    if (!db.prepare('SELECT id FROM item_types WHERE id = ?').get(nextInfo.item_type_id)) {
+      fail(400, 'Pick a known item type.');
+    }
 
     const current = stockOnHand(sku.id);
     const hasTarget = body.set_qty !== undefined && body.set_qty !== null && body.set_qty !== '';
@@ -517,17 +687,46 @@ export async function handleApi(req, res, url, body, user) {
     } else {
       delta = Math.round(Number(body.qty) || 0);
     }
-    if (!delta && !made) return { sku: skuRow(sku.id, user), qty: current, changed: false };
+
+    const infoChanged =
+      nextInfo.custom_name !== product.custom_name ||
+      nextInfo.brand !== product.brand ||
+      nextInfo.material !== product.material ||
+      nextInfo.origin !== product.origin ||
+      nextInfo.cost !== product.cost ||
+      nextInfo.marked_price !== product.marked_price ||
+      nextInfo.item_type_id !== product.item_type_id ||
+      nextInfo.custom !== product.custom;
+
+    if (!delta && !made && !infoChanged) return { sku: skuRow(sku.id, user), qty: current, changed: false };
 
     const reason = String(body.reason || 'correction');
     const note = String(body.note || '').trim();
     tx(() => {
+      if (infoChanged) {
+        db.prepare(
+          'UPDATE products SET item_type_id = ?, brand = ?, origin = ?, material = ?, custom_name = ?, cost = ?, marked_price = ?, custom = ?, updated_at = ? WHERE id = ?'
+        ).run(
+          nextInfo.item_type_id,
+          nextInfo.brand,
+          nextInfo.origin,
+          nextInfo.material,
+          nextInfo.custom_name,
+          nextInfo.cost,
+          nextInfo.marked_price,
+          nextInfo.custom,
+          nowIso(),
+          product.id
+        );
+        logOp('product', product.id, 'update', { name: nextInfo.custom_name, marked_price: nextInfo.marked_price });
+        audit(user, 'product_edited', 'product', product.id, { name: nextInfo.custom_name, marked_price: nextInfo.marked_price });
+      }
       if (delta) {
         addStockMove({ sku_id: sku.id, qty: delta, kind: 'adjustment', reason: note ? reason + ': ' + note : reason, user_id: user.id });
       }
       audit(user, 'stock_adjust', 'sku', sku.id, { delta, reason, note });
     });
-    return { sku: skuRow(sku.id, user), qty: stockOnHand(sku.id), changed: !!delta };
+    return { sku: skuRow(sku.id, user), qty: stockOnHand(sku.id), changed: !!delta, info_changed: infoChanged };
   }
 
   if (path === '/stock/moves' && method === 'GET') {
@@ -535,147 +734,183 @@ export async function handleApi(req, res, url, body, user) {
     const skuId = String(url.searchParams.get('sku_id') || '');
     return db
       .prepare(
-        `SELECT m.*, u.name AS user_name FROM stock_moves m LEFT JOIN users u ON u.id = m.user_id
-          WHERE m.sku_id = ? ORDER BY m.created_at DESC LIMIT 100`
+        `SELECT m.*, u.name AS user_name, st.number AS stock_number
+           FROM stock_moves m
+           LEFT JOIN users u ON u.id = m.user_id
+           LEFT JOIN stocks st ON st.id = m.stock_id
+          WHERE m.sku_id = ? ORDER BY m.created_at DESC LIMIT 200`
       )
       .all(skuId);
   }
 
+  // One CSV, one new stock. Rows with the same item name become one item with many sizes.
   if (path === '/stock/import' && method === 'POST') {
     need(user, 'manager');
+    requireApp('inventory');
     const lines = String(body.csv || '')
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (!lines.length) fail(400, 'The CSV is empty.');
-    const header = lines[0].toLowerCase().split(',').map((h) => h.trim());
+    const header = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
     const idx = (name) => header.indexOf(name);
-    const colCode = idx('sku_code');
     const colType = idx('item_type');
     const colName = idx('custom_name');
     const colSize = idx('size');
+    const colQty = idx('quantity');
     const colCost = idx('cost');
     const colMarked = idx('marked_price');
-    const colQty = idx('quantity');
+    const colBrand = idx('brand');
+    const colMaterial = idx('material');
+    const colOrigin = idx('country_of_origin');
+    const colSupplier = idx('supplier');
+    const colInvoice = idx('invoice_no');
     if (colType < 0 || colName < 0 || colSize < 0 || colQty < 0) {
-      fail(400, 'The CSV needs the columns: item_type, custom_name, size, quantity. Optional: cost, marked_price, sku_code.');
+      fail(400, 'The CSV needs the columns: item_type, custom_name, size, quantity. Optional: brand, material, country_of_origin, cost, marked_price, supplier, invoice_no.');
     }
-    let created = 0;
-    let added = 0;
+
     const errors = [];
-    tx(() => {
-      for (let i = 1; i < lines.length; i++) {
-        const cells = splitCsvLine(lines[i]);
-        const typeName = (cells[colType] || '').trim();
-        const name = (cells[colName] || '').trim();
-        const size = (cells[colSize] || '').trim();
-        const qty = Math.round(Number(cells[colQty]) || 0);
-        if (!name || !size) {
-          errors.push('Row ' + (i + 1) + ': name and size are needed.');
-          continue;
-        }
-        let type = db.prepare("SELECT * FROM item_types WHERE lower(name) = lower(?)").get(typeName || 'Trousers');
+    const groups = new Map();
+    let supplier = String(body.supplier || '');
+    let invoice = String(body.invoice_no || '');
+    let rowCount = 0;
+    for (let i = 1; i < lines.length; i++) {
+      const cells = splitCsvLine(lines[i]);
+      const typeName = (cells[colType] || '').trim();
+      const name = (cells[colName] || '').trim();
+      const size = (cells[colSize] || '').trim();
+      const qty = Math.round(Number(cells[colQty]) || 0);
+      if (!name || !size) {
+        errors.push('Row ' + (i + 1) + ': name and size are needed.');
+        continue;
+      }
+      if (qty <= 0) {
+        errors.push('Row ' + (i + 1) + ': ' + name + ' size ' + size + ' has no pieces.');
+        continue;
+      }
+      if (!supplier && colSupplier >= 0) supplier = (cells[colSupplier] || '').trim();
+      if (!invoice && colInvoice >= 0) invoice = (cells[colInvoice] || '').trim();
+      const key = (name + '|' + (typeName || 'Trousers')).toLowerCase();
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          item_type_name: typeName || 'Trousers',
+          custom_name: name,
+          brand: colBrand >= 0 ? (cells[colBrand] || '').trim() : '',
+          material: colMaterial >= 0 ? (cells[colMaterial] || '').trim() : '',
+          origin: colOrigin >= 0 ? (cells[colOrigin] || '').trim() : '',
+          cost: colCost >= 0 ? (cells[colCost] || '').trim() : '',
+          marked_price: colMarked >= 0 ? (cells[colMarked] || '').trim() : '',
+          sizes: new Map(),
+        };
+        groups.set(key, group);
+      }
+      group.sizes.set(size, (group.sizes.get(size) || 0) + qty);
+      rowCount++;
+    }
+    if (!groups.size) fail(400, errors.join(' ') || 'No row had an item with pieces.');
+
+    return tx(() => {
+      const stock = makeShipment({ supplier, invoice_no: invoice, note: 'Imported from a CSV file', source: 'import' }, user, 'import');
+      const made = [];
+      for (const group of groups.values()) {
+        let type = db.prepare('SELECT * FROM item_types WHERE lower(name) = lower(?)').get(group.item_type_name);
         if (!type) {
           const id = newId('itp');
           db.prepare('INSERT INTO item_types (id, name, sizes, exchangeable, created_at, updated_at) VALUES (?,?,?,?,?,?)').run(
             id,
-            typeName || 'Trousers',
-            JSON.stringify([size]),
+            group.item_type_name,
+            JSON.stringify([...group.sizes.keys()]),
             1,
             nowIso(),
             nowIso()
           );
           type = db.prepare('SELECT * FROM item_types WHERE id = ?').get(id);
         }
-        const marked = parseMoney(cells[colMarked] || 0);
-        const cost = parseMoney(cells[colCost] || 0);
-        let code = colCode >= 0 ? String(cells[colCode] || '').trim().toUpperCase() : '';
-        let sku = code ? db.prepare('SELECT * FROM skus WHERE upper(code) = ?').get(code) : null;
-        if (!sku) {
-          const productId = newId('prd');
-          db.prepare(
-            `INSERT INTO products (id, item_type_id, custom_name, cost, marked_price, custom, created_at, updated_at, device_id)
-             VALUES (?,?,?,?,?,?,?,?,?)`
-          ).run(productId, type.id, name, cost, marked || Math.round(cost * getNumber('marked_multiplier', 1.25)), '{}', nowIso(), nowIso(), deviceId());
-          const finalCode =
-            code && !db.prepare('SELECT id FROM skus WHERE upper(code) = upper(?)').get(code) ? code : nextSkuCode();
-          const skuId = finalCode;
-          db.prepare('INSERT INTO skus (id, product_id, size, code, created_at, updated_at, device_id) VALUES (?,?,?,?,?,?,?)').run(
-            skuId,
-            productId,
-            size,
-            finalCode,
-            nowIso(),
-            nowIso(),
-            deviceId()
-          );
-          logOp('sku', skuId, 'insert', { product_id: productId, size, code: finalCode });
-          sku = { id: skuId };
-          created++;
-        }
-        if (qty > 0) {
-          addStockMove({ sku_id: sku.id, qty, kind: 'receive', reason: 'csv_import', user_id: user.id });
-          added += qty;
-        }
+        const item = addItemToShipment(
+          stock,
+          {
+            item_type_id: type.id,
+            custom_name: group.custom_name,
+            brand: group.brand,
+            material: group.material,
+            origin: group.origin,
+            cost: group.cost,
+            marked_price: group.marked_price,
+            target_price: group.marked_price ? '' : '',
+            sizes: [...group.sizes.entries()].map(([size, qty]) => ({ size, qty })),
+          },
+          user,
+          errors
+        );
+        if (item) made.push(item);
       }
-      audit(user, 'stock_import', 'stock', null, { created, added, errors: errors.length });
+      if (!made.length) fail(400, errors.join(' ') || 'Nothing was imported.');
+      const pieces = made.reduce((s, it) => s + it.skus.reduce((a, x) => a + x.qty, 0), 0);
+      db.prepare('UPDATE stocks SET pieces = ? WHERE id = ?').run(pieces, stock.id);
+      audit(user, 'stock_import', 'stock', stock.id, { number: stock.number, items: made.length, pieces });
+      return { stock_id: stock.id, number: stock.number, rows: rowCount, items: made.length, pieces, errors };
     });
-    return { created, added, errors };
+  }
+
+  // A CSV the shop can fill in and import.
+  if (path === '/stock/import-template' && method === 'GET') {
+    need(user, 'manager');
+    const types = db.prepare('SELECT * FROM item_types ORDER BY name').all();
+    const header = [
+      'item_type',
+      'custom_name',
+      'brand',
+      'material',
+      'country_of_origin',
+      'size',
+      'quantity',
+      'cost',
+      'marked_price',
+      'supplier',
+      'invoice_no',
+    ];
+    const rows = [header.join(',')];
+    const first = types[0] || { name: 'Trousers', sizes: JSON.stringify(['30', '32']) };
+    const sizes = jsonOr(first.sizes, ['30', '32']);
+    const second = types[1] || first;
+    rows.push(
+      [first.name, 'Slim fit chino', 'Acme', 'Cotton', 'Sri Lanka', sizes[0] || '30', 2, 1500, 2500, 'City Textiles', 'INV-1001']
+        .map(csvEscape)
+        .join(',')
+    );
+    rows.push(
+      [first.name, 'Slim fit chino', 'Acme', 'Cotton', 'Sri Lanka', sizes[1] || '32', 1, 1500, 2500, 'City Textiles', 'INV-1001']
+        .map(csvEscape)
+        .join(',')
+    );
+    rows.push([second.name, 'Formal shirt', 'Acme', 'Linen', 'Sri Lanka', 'M', 3, 1200, 2200, '', ''].map(csvEscape).join(','));
+    return { csv: '\uFEFF' + rows.join('\r\n'), filename: 'stock-import-template.csv' };
   }
 
   /* ------------------------------- labels --------------------------------- */
-  if (path === '/labels.csv' && method === 'GET') {
-    need(user, 'manager');
-    requireApp('labels');
-    const cipher = setting('cost_cipher');
-    const rows = db
-      .prepare(
-        `SELECT s.code, s.size, p.custom_name, p.material, p.origin, p.marked_price, p.cost, t.name AS item_type
-           FROM skus s JOIN products p ON p.id = s.product_id JOIN item_types t ON t.id = p.item_type_id
-          ORDER BY p.custom_name, s.size`
-      )
-      .all();
-    const header = ['schema_version', 'sku_code', 'barcode_value', 'barcode_type', 'custom_name', 'item_type', 'material', 'size', 'country_of_origin', 'marked_price', 'cost_code', 'copies'];
-    const out = [header.join(',')];
-    for (const r of rows) {
-      const qty = stockOnHand(db.prepare('SELECT id FROM skus WHERE code = ?').get(r.code).id);
-      out.push(
-        [
-          1,
-          r.code,
-          r.code,
-          'CODE128',
-          r.custom_name,
-          r.item_type,
-          r.material,
-          r.size,
-          r.origin,
-          moneyString(r.marked_price),
-          costCode(r.cost, cipher),
-          Math.max(0, qty),
-        ]
-          .map(csvEscape)
-          .join(',')
-      );
-    }
-    audit(user, 'label_export', 'labels', null, { rows: rows.length });
-    return { csv: '\uFEFF' + out.join('\r\n'), filename: 'labels.csv' };
-  }
-
-  /* -------------------------------- bills --------------------------------- */
-  // Label rows for the label app: one row per SKU, copies = stock on hand.
+  /* ------------------------------- labels --------------------------------- */
+  // Label rows for the label app. One row per SKU. Copies follow the stock on hand.
   if (path === '/labels/rows' && method === 'GET') {
     need(user);
     requireApp('labels');
+    const ids = String(url.searchParams.get('stock_id') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const rows = db
       .prepare(
         `SELECT s.id, s.code, s.size, p.custom_name, p.brand, p.material, p.origin, p.marked_price, p.cost, p.custom,
-                t.name AS item_type,
+                p.stock_id, st.number AS stock_number, t.name AS item_type,
                 COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.sku_id = s.id),0) AS qty
-           FROM skus s JOIN products p ON p.id = s.product_id JOIN item_types t ON t.id = p.item_type_id
+           FROM skus s
+           JOIN products p ON p.id = s.product_id
+           JOIN item_types t ON t.id = p.item_type_id
+           LEFT JOIN stocks st ON st.id = p.stock_id
+          ${ids.length ? 'WHERE p.stock_id IN (' + ids.map(() => '?').join(',') + ')' : ''}
           ORDER BY p.custom_name, s.size`
       )
-      .all();
+      .all(...ids);
     return rows.map((r) => ({
       sku_code: r.code,
       barcode_value: r.code,
@@ -688,10 +923,77 @@ export async function handleApi(req, res, url, body, user) {
       marked_price: moneyString(r.marked_price),
       cost_code: costCode(r.cost, setting('cost_cipher')),
       copies: Math.max(0, r.qty),
-      custom: JSON.parse(r.custom || '{}'),
+      stock_id: r.stock_id || '',
+      stock_number: r.stock_number || '',
+      custom: jsonOr(r.custom, {}),
+      in_stock: true,
     }));
   }
 
+  if (path === '/labels.csv' && method === 'GET') {
+    need(user, 'manager');
+    requireApp('labels');
+    const ids = String(url.searchParams.get('stock_id') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const cipher = setting('cost_cipher');
+    const rows = db
+      .prepare(
+        `SELECT s.code, s.size, p.custom_name, p.material, p.origin, p.marked_price, p.cost,
+                t.name AS item_type, st.number AS stock_number,
+                COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.sku_id = s.id),0) AS qty
+           FROM skus s
+           JOIN products p ON p.id = s.product_id
+           JOIN item_types t ON t.id = p.item_type_id
+           LEFT JOIN stocks st ON st.id = p.stock_id
+          ${ids.length ? 'WHERE p.stock_id IN (' + ids.map(() => '?').join(',') + ')' : ''}
+          ORDER BY p.custom_name, s.size`
+      )
+      .all(...ids);
+    const header = [
+      'schema_version',
+      'sku_code',
+      'barcode_value',
+      'barcode_type',
+      'custom_name',
+      'item_type',
+      'material',
+      'size',
+      'country_of_origin',
+      'marked_price',
+      'cost_code',
+      'stock_number',
+      'copies',
+    ];
+    const out = [header.join(',')];
+    for (const r of rows) {
+      out.push(
+        [
+          1,
+          r.code,
+          r.code,
+          'CODE39',
+          r.custom_name,
+          r.item_type,
+          r.material,
+          r.size,
+          r.origin,
+          moneyString(r.marked_price),
+          costCode(r.cost, cipher),
+          r.stock_number || '',
+          Math.max(0, r.qty),
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+    audit(user, 'label_export', 'labels', null, { rows: rows.length, stocks: ids });
+    return { csv: '\uFEFF' + out.join('\r\n'), filename: 'labels.csv' };
+  }
+
+  /* -------------------------------- bills --------------------------------- */
+  // Label rows for the label app: one row per SKU, copies = stock on hand.
   if (path === '/bills' && method === 'GET') {
     need(user);
     requireApp('pos');
@@ -1141,6 +1443,7 @@ export async function handleApi(req, res, url, body, user) {
   }
 
   /* ------------------------------ reports --------------------------------- */
+  /* ------------------------------ reports --------------------------------- */
   if (path === '/reports/day' && method === 'GET') {
     // keep the day report below in sync with the daily cash report FR-SHF-01
     need(user);
@@ -1167,9 +1470,16 @@ export async function handleApi(req, res, url, body, user) {
           WHERE b.status = 'closed' AND b.kind = 'sale' AND l.kind = 'sale' AND substr(b.closed_at,1,10) = ?`
       )
       .get(day);
-    const vouchersIssued = db
-      .prepare("SELECT COALESCE(SUM(amount),0) AS v FROM vouchers WHERE substr(created_at,1,10) = ?")
-      .get(day).v;
+    const voucherRows = db
+      .prepare("SELECT COALESCE(SUM(amount),0) AS v, COUNT(*) AS c FROM vouchers WHERE substr(created_at,1,10) = ?")
+      .get(day);
+    const returns = db
+      .prepare(
+        `SELECT COALESCE(SUM(-l.selling_price * l.qty),0) AS r, COUNT(DISTINCT b.id) AS c
+           FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+          WHERE b.status = 'closed' AND b.kind = 'return' AND l.kind = 'return' AND substr(b.closed_at,1,10) = ?`
+      )
+      .get(day);
     const byType = db
       .prepare(
         `SELECT t.name AS item_type, SUM(l.qty) AS pieces, SUM(l.selling_price * l.qty) AS revenue
@@ -1189,10 +1499,219 @@ export async function handleApi(req, res, url, body, user) {
       pieces: pieces.pieces,
       revenue: pieces.revenue,
       discounts: discounts.d,
-      vouchers_issued: vouchersIssued,
+      vouchers_issued: voucherRows.v,
+      vouchers_count: Number(voucherRows.c),
+      returns_value: returns.r,
+      returns_count: Number(returns.c),
       by_type: byType,
       bills_list: bills,
     };
+  }
+
+  // Ready-made reports for a date range. The screen and the PDF use the same rows.
+  if (path === '/reports/custom' && method === 'GET') {
+    need(user, 'manager');
+    const from = String(url.searchParams.get('from') || new Date().toISOString().slice(0, 10));
+    const to = String(url.searchParams.get('to') || from);
+    const kind = String(url.searchParams.get('kind') || 'by_day');
+    const args = [from, to];
+
+    if (kind === 'by_day') {
+      const rows = db
+        .prepare(
+          `SELECT substr(b.closed_at,1,10) AS day, COUNT(*) AS bills,
+                  COALESCE(SUM(b.total),0) AS sales,
+                  COALESCE(SUM((SELECT SUM(l.qty) FROM bill_lines l WHERE l.bill_id = b.id AND l.kind = 'sale')),0) AS pieces
+             FROM bills b
+            WHERE b.status = 'closed' AND b.kind = 'sale' AND substr(b.closed_at,1,10) BETWEEN ? AND ?
+            GROUP BY day ORDER BY day`
+        )
+        .all(...args);
+      return {
+        kind,
+        from,
+        to,
+        title: 'Sales by day',
+        note: 'Closed sale bills only.',
+        columns: [
+          { key: 'day', label: 'Day' },
+          { key: 'bills', label: 'Bills', align: 'num' },
+          { key: 'pieces', label: 'Pieces', align: 'num' },
+          { key: 'sales', label: 'Sales', align: 'money' },
+        ],
+        rows,
+      };
+    }
+
+    if (kind === 'by_type') {
+      const rows = db
+        .prepare(
+          `SELECT t.name AS item_type, SUM(l.qty) AS pieces, SUM(l.selling_price * l.qty) AS sales
+             FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+             JOIN skus s ON s.id = l.sku_id JOIN products p ON p.id = s.product_id JOIN item_types t ON t.id = p.item_type_id
+            WHERE b.status = 'closed' AND b.kind = 'sale' AND l.kind = 'sale' AND substr(b.closed_at,1,10) BETWEEN ? AND ?
+            GROUP BY t.name ORDER BY sales DESC`
+        )
+        .all(...args);
+      return {
+        kind,
+        from,
+        to,
+        title: 'Sales by item type',
+        note: 'Closed sale bills only.',
+        columns: [
+          { key: 'item_type', label: 'Item type' },
+          { key: 'pieces', label: 'Pieces', align: 'num' },
+          { key: 'sales', label: 'Sales', align: 'money' },
+        ],
+        rows,
+      };
+    }
+
+    if (kind === 'by_item') {
+      const rows = db
+        .prepare(
+          `SELECT s.code AS code, p.custom_name AS item, s.size AS size, SUM(l.qty) AS pieces,
+                  SUM(l.selling_price * l.qty) AS sales
+             FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+             JOIN skus s ON s.id = l.sku_id JOIN products p ON p.id = s.product_id
+            WHERE b.status = 'closed' AND b.kind = 'sale' AND l.kind = 'sale' AND substr(b.closed_at,1,10) BETWEEN ? AND ?
+            GROUP BY s.id ORDER BY pieces DESC`
+        )
+        .all(...args);
+      return {
+        kind,
+        from,
+        to,
+        title: 'Sales by item',
+        note: 'Closed sale bills only.',
+        columns: [
+          { key: 'code', label: 'Code' },
+          { key: 'item', label: 'Item' },
+          { key: 'size', label: 'Size' },
+          { key: 'pieces', label: 'Pieces', align: 'num' },
+          { key: 'sales', label: 'Sales', align: 'money' },
+        ],
+        rows,
+      };
+    }
+
+    if (kind === 'bills') {
+      const rows = db
+        .prepare(
+          `SELECT b.number AS number, substr(b.closed_at,1,16) AS when_closed,
+                  COALESCE(u.name,'') AS user, b.kind AS kind, b.total AS total
+             FROM bills b LEFT JOIN users u ON u.id = COALESCE(b.closed_by, b.opened_by)
+            WHERE b.status = 'closed' AND substr(b.closed_at,1,10) BETWEEN ? AND ?
+            ORDER BY b.closed_at DESC`
+        )
+        .all(...args)
+        .map((r) => ({ ...r, when_closed: String(r.when_closed).replace('T', ' ') }));
+      return {
+        kind,
+        from,
+        to,
+        title: 'Bills',
+        note: 'All closed bills, sales, returns and exchanges.',
+        columns: [
+          { key: 'number', label: 'Bill' },
+          { key: 'when_closed', label: 'Closed' },
+          { key: 'user', label: 'User' },
+          { key: 'kind', label: 'Kind' },
+          { key: 'total', label: 'Total', align: 'money' },
+        ],
+        rows,
+      };
+    }
+
+    if (kind === 'stock') {
+      const rows = db
+        .prepare(
+          `SELECT s.code AS code, p.custom_name AS item, s.size AS size,
+                  COALESCE((SELECT SUM(qty) FROM stock_moves m WHERE m.sku_id = s.id),0) AS qty,
+                  p.cost AS cost
+             FROM skus s JOIN products p ON p.id = s.product_id
+            ORDER BY p.custom_name, s.size`
+        )
+        .all()
+        .map((r) => ({
+          ...r,
+          cost: user.role === 'admin' ? r.cost : 0,
+          value: user.role === 'admin' ? r.qty * r.cost : 0,
+          cost_code: '',
+        }));
+      for (const r of rows) r.cost_code = costCode(r.cost, setting('cost_cipher'));
+      return {
+        kind,
+        from,
+        to,
+        title: 'Stock on hand now',
+        note: 'This report is a snapshot. The dates do not change it.',
+        columns: [
+          { key: 'code', label: 'Code' },
+          { key: 'item', label: 'Item' },
+          { key: 'size', label: 'Size' },
+          { key: 'qty', label: 'Pieces', align: 'num' },
+          { key: 'cost_code', label: 'Cost', align: 'mono' },
+          ...(user.role === 'admin' ? [{ key: 'value', label: 'Stock value', align: 'money' }] : []),
+        ],
+        rows,
+      };
+    }
+
+    if (kind === 'vouchers') {
+      const rows = db
+        .prepare(
+          `SELECT code, amount, status, substr(created_at,1,10) AS issued, substr(redeemed_at,1,10) AS used
+             FROM vouchers WHERE substr(created_at,1,10) BETWEEN ? AND ? ORDER BY created_at DESC`
+        )
+        .all(...args);
+      return {
+        kind,
+        from,
+        to,
+        title: 'Vouchers',
+        note: 'Vouchers that were issued in this date range.',
+        columns: [
+          { key: 'code', label: 'Code', align: 'mono' },
+          { key: 'amount', label: 'Value', align: 'money' },
+          { key: 'status', label: 'State' },
+          { key: 'issued', label: 'Issued' },
+          { key: 'used', label: 'Used' },
+        ],
+        rows,
+      };
+    }
+
+    fail(400, 'Unknown report.');
+  }
+
+  if (path === '/reports/audit' && method === 'GET') {
+    need(user, 'manager');
+    const action = String(url.searchParams.get('action') || '').trim();
+    const from = String(url.searchParams.get('from') || '').trim();
+    const to = String(url.searchParams.get('to') || '').trim();
+    const where = [];
+    const args = [];
+    if (action) {
+      where.push('action = ?');
+      args.push(action);
+    }
+    if (from) {
+      where.push('substr(at,1,10) >= ?');
+      args.push(from);
+    }
+    if (to) {
+      where.push('substr(at,1,10) <= ?');
+      args.push(to);
+    }
+    const rows = db
+      .prepare(
+        `SELECT * FROM audit_log ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY at DESC LIMIT 500`
+      )
+      .all(...args);
+    const actions = db.prepare('SELECT action, COUNT(*) AS n FROM audit_log GROUP BY action ORDER BY action').all();
+    return { rows, actions };
   }
 
   if (path === '/reports/stock' && method === 'GET') {
@@ -1216,57 +1735,66 @@ export async function handleApi(req, res, url, body, user) {
     }));
   }
 
-  if (path === '/reports/audit' && method === 'GET') {
-    need(user, 'manager');
-    return db.prepare('SELECT * FROM audit_log ORDER BY at DESC LIMIT 200').all();
-  }
-
   /* ------------------------------- users ---------------------------------- */
-  // Any shop user can change their own name and PIN.
-  if (path === '/users/me/profile' && method === 'POST') {
+  /* ------------------------------- users ---------------------------------- */
+  // A user can change the name and the username (the login) separately.
+  if (path === '/users/me/account' && method === 'POST') {
     need(user);
-    const name = String(body.name || '').trim();
-    if (!name) fail(400, 'A name is needed.');
-    db.prepare('UPDATE users SET name = ?, updated_at = ? WHERE id = ?').run(name.slice(0, 80), nowIso(), user.id);
-    audit(user, 'profile_changed', 'user', user.id, { name });
     const row = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    return { user: publicUser({ ...row, scope: 'tenant' }) };
+    const name = body.name !== undefined ? String(body.name).trim() : row.name;
+    if (!name) fail(400, 'A name is needed.');
+    let username = row.username;
+    if (body.username !== undefined) {
+      const wanted = String(body.username).trim().toLowerCase();
+      if (wanted !== row.username) {
+        if (!/^[a-z0-9._-]{3,24}$/.test(wanted)) {
+          fail(400, 'A username needs 3 to 24 letters, numbers, dots, dashes or underscores.');
+        }
+        if (db.prepare('SELECT id FROM users WHERE username = ?').get(wanted)) fail(400, 'That username is taken.');
+        username = wanted;
+      }
+    }
+    db.prepare('UPDATE users SET name = ?, username = ?, updated_at = ? WHERE id = ?').run(
+      name.slice(0, 80),
+      username,
+      nowIso(),
+      user.id
+    );
+    audit(user, 'account_changed', 'user', user.id, { name, username });
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    return { user: publicUser({ ...updated, scope: 'tenant' }) };
   }
 
-  if (path === '/users/me/pin' && method === 'POST') {
+  if ((path === '/users/me/password' || path === '/users/me/pin') && method === 'POST') {
     need(user);
     const { verifyPin } = await import('./util.js');
     const current = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    if (!verifyPin(String(body.current_pin || '').trim(), current.pin_hash)) fail(400, 'The current PIN is wrong.');
-    const pin = String(body.pin || '').trim();
-    if (pin.length < 4) fail(400, 'The new PIN needs at least 4 digits.');
-    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(pin), nowIso(), user.id);
-    audit(user, 'pin_changed', 'user', user.id, { self: true });
+    const nowPassword = String(body.current_password ?? body.current_pin ?? '').trim();
+    if (!verifyPin(nowPassword, current.pin_hash)) fail(400, 'The current password is wrong.');
+    const next = String(body.password ?? body.pin ?? '').trim();
+    if (next.length < 4) fail(400, 'The new password needs 4 or more characters.');
+    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(next), nowIso(), user.id);
+    audit(user, 'password_changed', 'user', user.id, { self: true });
     return { ok: true };
   }
 
   if (path === '/users' && method === 'GET') {
-    need(user, 'admin');
-    return db.prepare('SELECT id, username, name, role, active, totp_secret IS NOT NULL AS has_totp FROM users').all();
-  }
-
-  if (parts[0] === 'users' && parts[1] && parts[2] === 'pin' && method === 'POST') {
-    need(user, 'admin');
-    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
-    if (!target) fail(404, 'User not found.');
-    const pin = String(body.pin || '').trim();
-    if (pin.length < 4) fail(400, 'The PIN needs at least 4 digits.');
-    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(pin), nowIso(), target.id);
-    audit(user, 'pin_changed', 'user', target.id, {});
-    return { ok: true };
+    need(user, 'manager');
+    return db
+      .prepare('SELECT id, username, name, role, active, totp_secret IS NOT NULL AS has_totp FROM users ORDER BY role, name')
+      .all();
   }
 
   if (path === '/users' && method === 'POST') {
     need(user, 'admin');
     const username = String(body.username || '').trim().toLowerCase();
-    if (!username) fail(400, 'A username is needed.');
-    const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
-    if (exists) fail(400, 'That username is taken.');
+    if (!/^[a-z0-9._-]{3,24}$/.test(username)) {
+      fail(400, 'A username needs 3 to 24 letters, numbers, dots, dashes or underscores.');
+    }
+    if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) fail(400, 'That username is taken.');
+    const password = String(body.password || '').trim();
+    if (password.length < 4) fail(400, 'The password needs 4 or more characters.');
+    const role = ['admin', 'manager', 'cashier'].includes(body.role) ? body.role : 'cashier';
     const id = newId('usr');
     const { randomSecret } = await import('./util.js');
     db.prepare(
@@ -1274,33 +1802,56 @@ export async function handleApi(req, res, url, body, user) {
     ).run(
       id,
       username,
-      body.name || username,
-      ['admin', 'manager', 'cashier'].includes(body.role) ? body.role : 'cashier',
-      hashPin(String(body.pin || '1234')),
-      body.role === 'cashier' ? null : randomSecret(),
+      String(body.name || username).trim() || username,
+      role,
+      hashPin(password),
+      role === 'cashier' ? null : randomSecret(),
       nowIso(),
       nowIso()
     );
+    audit(user, 'user_created', 'user', id, { username, role });
     return { id };
   }
 
+  // The owner can change only their own password. The super admin can change any.
+  if (parts[0] === 'users' && parts[1] && (parts[2] === 'password' || parts[2] === 'pin') && method === 'POST') {
+    need(user, 'admin');
+    if (parts[1] !== user.id) {
+      fail(403, 'Only the super admin can change the password of another user.');
+    }
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    if (!target) fail(404, 'User not found.');
+    const next = String(body.password ?? body.pin ?? '').trim();
+    if (next.length < 4) fail(400, 'The password needs 4 or more characters.');
+    db.prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?').run(hashPin(next), nowIso(), target.id);
+    audit(user, 'password_changed', 'user', target.id, { self: false });
+    return { ok: true };
+  }
+
+  // Approval codes: a secret per approver. The owner can reset one for an approver.
   if (parts[0] === 'users' && parts[1] && parts[2] === 'totp' && method === 'POST' && parts.length === 3) {
     need(user, 'admin');
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    if (!target) fail(404, 'User not found.');
+    if (target.role === 'cashier') fail(400, 'A cashier does not approve. Only an owner or a manager has a code.');
     const { randomSecret } = await import('./util.js');
     const secret = randomSecret();
-    db.prepare('UPDATE users SET totp_secret = ?, updated_at = ? WHERE id = ?').run(secret, nowIso(), parts[1]);
-    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    db.prepare('UPDATE users SET totp_secret = ?, updated_at = ? WHERE id = ?').run(secret, nowIso(), target.id);
+    audit(user, 'approval_secret_reset', 'user', target.id, { username: target.username });
     return { secret, uri: totpUri(target.username, secret, setting('business_name')) };
   }
 
   if (path === '/users/me/totp' && method === 'GET') {
     need(user, 'manager');
     const me = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    if (!me.totp_secret) fail(400, 'You have no authenticator secret. Ask an Admin.');
-    return { secret: me.totp_secret, uri: totpUri(me.username, me.totp_secret, setting('business_name')) };
+    if (!me.totp_secret) fail(400, 'You have no authenticator secret. Ask the owner.');
+    return {
+      secret: me.totp_secret,
+      uri: totpUri(me.username, me.totp_secret, setting('business_name')),
+      can_approve: me.role === 'admin' || me.role === 'manager',
+    };
   }
 
-  /* ------------------------------ settings -------------------------------- */
   if (path === '/settings' && method === 'GET') {
     need(user, 'manager');
     return settingsObject();
@@ -1308,10 +1859,18 @@ export async function handleApi(req, res, url, body, user) {
 
   if (path === '/settings' && method === 'PATCH') {
     need(user, 'admin');
-    const allowed = Object.keys(DEFAULT_SETTINGS).filter((k) => !['device_id', 'bill_counter', 'device_code'].includes(k));
     const changed = {};
     for (const [k, v] of Object.entries(body || {})) {
-      if (!allowed.includes(k)) continue;
+      if (!SHOP_SETTING_KEYS.includes(k)) continue;
+      if (k === 'cost_cipher') {
+        const cipher = String(v || '').trim().toUpperCase();
+        if (!/^[A-Z]{10}$/.test(cipher) || new Set(cipher).size !== 10) {
+          fail(400, 'The cost cipher needs 10 different letters, for example ABCDEFGHIJ.');
+        }
+        setSetting(k, cipher);
+        changed[k] = cipher;
+        continue;
+      }
       setSetting(k, String(v));
       changed[k] = String(v);
     }

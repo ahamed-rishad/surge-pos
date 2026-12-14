@@ -3,17 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Surge Point of Sales</title>
+    <title>Surge POS</title>
     <link rel="stylesheet" href="/style.css" />
     <style id="page-style"></style>
   </head>
   <body>
     <div id="login" class="login hidden">
       <form id="login-form" class="login-card">
-        <h1>Shop Suite</h1>
-        <p class="muted">Log in with your username and PIN.</p>
+        <h1>Surge POS</h1>
+        <p class="muted">Log in with your username and password.</p>
         <label>Username <input name="username" autocomplete="username" required /></label>
-        <label>PIN <input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required /></label>
+        <label>Password <input name="pin" type="password" autocomplete="current-password" required /></label>
         <button class="primary" type="submit">Log in</button>
         <p id="login-error" class="error"></p>
         <p class="muted small">Shop staff use the shop login. The platform owner uses the super admin login.</p>
@@ -23,17 +23,25 @@
     <div id="shell" class="shell hidden">
       <aside class="rail" id="rail">
         <div class="rail-top">
-          <button id="rail-toggle" class="rail-toggle" title="Show or hide the app names">☰</button>
+          <button id="rail-toggle" class="rail-toggle" title="Show or hide the app names" aria-label="Show or hide the app names">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
           <div class="rail-brand">
-            <strong id="rail-title">Shop Suite</strong>
+            <strong id="rail-title">Surge POS</strong>
             <span class="muted small" id="rail-sub"></span>
           </div>
         </div>
         <nav class="rail-nav" id="app-nav"></nav>
         <div class="rail-foot">
-          <button id="profile-btn" class="rail-btn"><span class="ico">◯</span><span class="lbl">My profile</span></button>
-          <button id="logout" class="rail-btn"><span class="ico">⏻</span><span class="lbl">Log out</span></button>
-          <div class="rail-version">v0.4</div>
+          <button id="profile-btn" class="rail-btn">
+            <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></svg></span>
+            <span class="lbl">My profile</span>
+          </button>
+          <button id="logout" class="rail-btn">
+            <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 16l-4-4 4-4" /><path d="M6 12h9" /></svg></span>
+            <span class="lbl">Log out</span>
+          </button>
+          <div class="rail-version">v0.5</div>
         </div>
       </aside>
 
@@ -55,57 +63,59 @@
             <button class="tab" data-tab="held">Held bills<span class="tab-count" id="held-count"></span></button>
           </div>
 
-          <div class="tab-panel" id="tab-sell">
-            <div class="panel">
-              <div class="scan-row">
-                <div class="scan-wrap">
-                  <input id="scan" class="scan" autocomplete="off" placeholder="Scan a barcode, or type a name or SKU code to search" />
-                  <div id="scan-results" class="scan-results hidden"></div>
+          <div class="view-body">
+            <div class="tab-panel" id="tab-sell">
+              <div class="panel">
+                <div class="scan-row">
+                  <div class="scan-wrap">
+                    <input id="scan" class="scan" autocomplete="off" placeholder="Scan a barcode, or type a name or SKU code to search" />
+                    <div id="scan-results" class="scan-results hidden"></div>
+                  </div>
+                  <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
+                  <button id="scan-add" class="primary">Add</button>
                 </div>
-                <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
-                <button id="scan-add" class="primary">Add</button>
-              </div>
 
-              <div class="bill-head">
-                <div class="bill-title">
-                  <strong id="bill-label">New bill</strong>
-                  <span class="muted small" id="bill-kind"></span>
+                <div class="bill-head">
+                  <div class="bill-title">
+                    <strong id="bill-label">New bill</strong>
+                    <span class="muted small" id="bill-kind"></span>
+                  </div>
+                  <div class="bill-actions">
+                    <label class="inline">Bill discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
+                    <button id="bill-hold" class="ghost">Hold</button>
+                    <button id="bill-clear" class="ghost danger-text">Discard</button>
+                  </div>
                 </div>
-                <div class="bill-actions">
-                  <label class="inline">Bill discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
-                  <button id="bill-hold" class="ghost">Hold</button>
-                  <button id="bill-clear" class="ghost danger-text">Discard</button>
-                </div>
-              </div>
 
-              <div class="table-wrap">
-                <table class="lines">
-                  <thead>
-                    <tr><th>Item</th><th class="num">Marked</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr>
-                  </thead>
-                  <tbody id="bill-lines"></tbody>
-                </table>
+                <div class="table-wrap">
+                  <table class="lines">
+                    <thead>
+                      <tr><th>Item</th><th class="num">Marked</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th><th></th></tr>
+                    </thead>
+                    <tbody id="bill-lines"></tbody>
+                  </table>
+                </div>
+                <p id="sell-msg" class="msg"></p>
               </div>
-              <p id="sell-msg" class="msg"></p>
             </div>
-          </div>
 
-          <div class="tab-panel hidden" id="tab-returns">
-            <div class="panel" id="return-panel"></div>
-          </div>
+            <div class="tab-panel hidden" id="tab-returns">
+              <div class="panel" id="return-panel"></div>
+            </div>
 
-          <div class="tab-panel hidden" id="tab-exchanges">
-            <div class="panel" id="exchange-panel"></div>
-          </div>
+            <div class="tab-panel hidden" id="tab-exchanges">
+              <div class="panel" id="exchange-panel"></div>
+            </div>
 
-          <div class="tab-panel hidden" id="tab-held">
-            <div class="panel">
-              <div class="row between">
-                <h2>Held bills</h2>
-                <button id="held-refresh" class="ghost">Refresh</button>
+            <div class="tab-panel hidden" id="tab-held">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Held bills</h2>
+                  <button id="held-refresh" class="ghost">Refresh</button>
+                </div>
+                <p class="muted small">Pick a bill to load its items back into Sell.</p>
+                <div id="held-list" class="held-list"></div>
               </div>
-              <p class="muted small">Pick a bill to load its items back into Sell.</p>
-              <div id="held-list" class="held-list"></div>
             </div>
           </div>
         </section>
@@ -115,7 +125,7 @@
           <div class="view-head">
             <div>
               <h1>Inventory</h1>
-              <p class="muted small">Stock comes in as a product with sizes and pieces. Pick a row to see its detail.</p>
+              <p class="muted small">A stock is one shipment. It can hold many items, each with sizes and pieces.</p>
             </div>
             <span class="pill" id="inv-count"></span>
           </div>
@@ -124,58 +134,83 @@
             <button class="tab active" data-inv="products">Products</button>
             <button class="tab" data-inv="add">Add stock</button>
             <button class="tab" data-inv="import">Import stock</button>
+            <button class="tab" data-inv="export">Export labels</button>
           </div>
 
-          <div class="tab-panel" id="tab-inv-products">
-            <div class="panel">
-              <div class="row between">
-                <input id="stock-search" placeholder="Search name, brand, size or code" />
-                <button id="stock-refresh" class="ghost">Refresh</button>
-              </div>
-              <div class="table-wrap">
-                <table class="list">
-                  <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th></th></tr></thead>
-                  <tbody id="stock-table"></tbody>
-                </table>
+          <div class="view-body">
+            <div class="tab-panel" id="tab-inv-products">
+              <div class="panel">
+                <div class="toolbar">
+                  <input id="stock-search" class="grow" placeholder="Search name, brand, material, size, code or stock number" />
+                  <select id="stock-type" title="Filter by item type"><option value="">All item types</option></select>
+                  <select id="stock-sort" title="Sort the list">
+                    <option value="name">Sort: A to Z</option>
+                    <option value="added">Sort: newest stock first</option>
+                    <option value="stock">Sort: stock number</option>
+                  </select>
+                  <button id="stock-refresh" class="ghost">Refresh</button>
+                </div>
+                <div class="table-wrap scroll-y">
+                  <table class="list">
+                    <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th>Stock</th><th></th></tr></thead>
+                    <tbody id="stock-table"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="tab-panel hidden" id="tab-inv-add">
-            <div class="panel">
-              <div class="row between"><h2>Add stock</h2><span class="muted small">One product, its sizes and the pieces received.</span></div>
-              <p class="muted small">Fields marked * are needed. A size with 0 pieces is not added.</p>
-              <form id="product-form" class="form">
-                <div class="grid2">
-                  <label>Item type * <select name="item_type_id" id="product-type" required></select></label>
-                  <label>Name * <input name="custom_name" placeholder="e.g. Slim fit chino" required /></label>
-                  <label>Brand <input name="brand" /></label>
-                  <label>Material <input name="material" /></label>
-                  <label>Country of origin <input name="origin" /></label>
-                  <label>Supplier (optional) <input name="supplier" /></label>
-                  <label>Cost (Rs.) * <input name="cost" inputmode="decimal" placeholder="1500" required /></label>
-                  <label>Target price (Rs.) * <input name="target_price" inputmode="decimal" placeholder="2000" required /></label>
-                  <label>Marked price (Rs.) <input name="marked_price" inputmode="decimal" placeholder="2500" /></label>
+            <div class="tab-panel hidden" id="tab-inv-add">
+              <div class="panel">
+                <div class="row between">
+                  <h2>New stock</h2>
+                  <span class="muted small">One shipment. Add as many items as came in.</span>
                 </div>
-                <div id="custom-fields" class="grid2"></div>
-                <div>
-                  <span class="muted small">Pieces received for each size *</span>
-                  <div id="size-grid" class="size-grid"></div>
+                <p class="muted small">Fields marked * are needed. A size with 0 pieces is not added.</p>
+                <div class="grid3 ship-head">
+                  <label>Supplier <input id="ship-supplier" placeholder="City Textiles" /></label>
+                  <label>Invoice no. <input id="ship-invoice" placeholder="INV-1001" /></label>
+                  <label>Note <input id="ship-note" placeholder="Optional" /></label>
                 </div>
-                <button class="primary" type="submit">Save stock</button>
-              </form>
-            </div>
-          </div>
-
-          <div class="tab-panel hidden" id="tab-inv-import">
-            <div class="panel">
-              <h2>Import stock (CSV)</h2>
-              <p class="muted small">Columns: item_type, custom_name, size, quantity, cost, marked_price, sku_code (optional). Each row adds one size with its pieces.</p>
-              <div class="row">
-                <input id="csv-file" type="file" accept=".csv,text/csv" />
-                <button id="csv-import" class="ghost">Import</button>
+                <div id="ship-items" class="ship-items"></div>
+                <div class="row between ship-actions">
+                  <button id="ship-add-item" class="ghost">+ Add another item</button>
+                  <div class="row">
+                    <span class="muted small" id="ship-summary"></span>
+                    <button id="ship-save" class="primary">Save stock</button>
+                  </div>
+                </div>
               </div>
-              <p id="csv-msg" class="msg"></p>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-inv-import">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Import stock</h2>
+                  <button id="csv-template" class="ghost">Download template</button>
+                </div>
+                <p class="muted small">Each import becomes one new stock. Rows with the same item name and the same type become one item with many sizes.</p>
+                <p class="muted small">Columns: item_type, custom_name, size, quantity. Optional: brand, material, country_of_origin, cost, marked_price, supplier, invoice_no.</p>
+                <div class="grid3">
+                  <label>Supplier <input id="csv-supplier" placeholder="Optional" /></label>
+                  <label>Invoice no. <input id="csv-invoice" placeholder="Optional" /></label>
+                  <label>CSV file <input id="csv-file" type="file" accept=".csv,text/csv" /></label>
+                </div>
+                <div class="row"><button id="csv-import" class="primary">Import this stock</button></div>
+                <p id="csv-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-inv-export">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Export stock labels</h2>
+                  <button id="export-refresh" class="ghost">Refresh</button>
+                </div>
+                <p class="muted small">Tick the stocks you need. The file opens in the Labels app as Bulk labels.</p>
+                <div id="export-stocks" class="pick-list"></div>
+                <div class="row"><button id="export-labels" class="primary">Download labels CSV</button></div>
+                <p id="export-msg" class="msg"></p>
+              </div>
             </div>
           </div>
         </section>
@@ -185,43 +220,95 @@
           <div class="view-head">
             <div>
               <h1>Labels</h1>
-              <p class="muted small">Read a CSV, set the label size, then print a sheet on any printer.</p>
+              <p class="muted small">Find an item or load a stock, then print a sheet on any printer.</p>
             </div>
-            <span class="pill" id="label-count"></span>
+            <div class="row">
+              <span class="pill" id="label-count"></span>
+              <button id="label-settings-btn" class="ghost">Label and paper</button>
+            </div>
           </div>
 
-          <div class="panel">
-            <h2>1. Load data</h2>
-            <div class="row wrap">
-              <input id="label-file" type="file" accept=".csv,text/csv" />
-              <button id="label-load-stock" class="ghost">Load from stock</button>
-              <button id="labels-export" class="ghost">Download labels.csv</button>
-            </div>
-            <p class="muted small">The CSV header names are matched: sku_code, custom_name, item_type, material, size, country_of_origin, marked_price, cost_code, copies.</p>
-            <p id="label-msg" class="msg"></p>
+          <div class="tabs" id="label-tabs">
+            <button class="tab active" data-lbl="custom">Custom labels</button>
+            <button class="tab" data-lbl="bulk">Bulk labels</button>
+            <button class="tab" data-lbl="import">Import labels</button>
           </div>
 
-          <div class="panel">
-            <h2>2. Label and paper</h2>
-            <div class="grid2">
-              <label>Label width (in) <input id="lbl-w" type="number" step="0.1" min="0.5" value="2" /></label>
-              <label>Label height (in) <input id="lbl-h" type="number" step="0.1" min="0.5" value="2" /></label>
-              <label>Paper <select id="lbl-paper"></select></label>
-              <label>Paper width (mm) <input id="lbl-paper-w" type="number" min="20" value="210" /></label>
-              <label>Paper height (mm) <input id="lbl-paper-h" type="number" min="20" value="297" /></label>
-              <label>Page margin (mm) <input id="lbl-margin" type="number" min="0" value="8" /></label>
-              <label>Gap between labels (mm) <input id="lbl-gap" type="number" min="0" value="2" /></label>
-              <label>Columns <input id="lbl-cols" type="number" min="0" value="0" title="0 fits as many as the paper allows" /></label>
-              <label>Font scale <input id="lbl-font" type="number" step="0.1" min="0.5" max="3" value="1" /></label>
-              <label class="check"><input id="lbl-barcode" type="checkbox" checked /> Show barcode</label>
-              <label class="check"><input id="lbl-rotate" type="checkbox" /> Turn labels sideways</label>
+          <div class="view-body">
+            <div class="tab-panel" id="tab-lbl-custom">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Print labels for items</h2>
+                  <button id="lbl-new-item" class="ghost">New item (not in stock)</button>
+                </div>
+                <div class="scan-wrap" style="max-width:520px">
+                  <input id="lbl-search" class="scan" autocomplete="off" placeholder="Search an item by name, brand, size or code" />
+                  <div id="lbl-results" class="scan-results hidden"></div>
+                </div>
+                <div class="table-wrap scroll-y">
+                  <table class="list">
+                    <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Price</th><th class="num">Copies</th><th></th></tr></thead>
+                    <tbody id="lbl-cart"></tbody>
+                  </table>
+                </div>
+                <div class="row between">
+                  <span class="muted small" id="lbl-cart-count"></span>
+                  <div class="row">
+                    <button id="lbl-preview" class="ghost">Update preview</button>
+                    <button id="lbl-open" class="ghost">Open preview in browser</button>
+                    <button id="lbl-print" class="primary">Print</button>
+                  </div>
+                </div>
+                <p id="lbl-msg" class="msg"></p>
+              </div>
             </div>
-            <p class="muted small" id="lbl-fit"></p>
-          </div>
 
-          <div class="panel">
-            <h2>3. What prints</h2>
-            <div id="label-fields" class="grid2"></div>
+            <div class="tab-panel hidden" id="tab-lbl-bulk">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Print labels for a stock</h2>
+                  <div class="row">
+                    <button id="bulk-all" class="ghost">Select all</button>
+                    <button id="bulk-none" class="ghost">Select none</button>
+                  </div>
+                </div>
+                <p class="muted small">Copies follow the pieces in stock. Look at Export labels in the Inventory app to download the file.</p>
+                <div id="bulk-stocks" class="pick-list"></div>
+                <div class="row between">
+                  <div class="row">
+                    <input id="bulk-copies" type="number" min="0" value="1" class="tiny" title="Copies per piece" />
+                    <span class="muted small">copies for each piece</span>
+                  </div>
+                  <div class="row">
+                    <button id="bulk-load" class="ghost">Load labels</button>
+                    <button id="bulk-preview" class="ghost">Update preview</button>
+                    <button id="bulk-open" class="ghost">Open preview in browser</button>
+                    <button id="bulk-print" class="primary">Print</button>
+                  </div>
+                </div>
+                <p id="bulk-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-lbl-import">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Import a label file</h2>
+                  <button id="lbl-template" class="ghost">Download template</button>
+                </div>
+                <p class="muted small">Header names are matched: sku_code, custom_name, item_type, material, size, country_of_origin, marked_price, cost_code, copies.</p>
+                <div class="row"><input id="label-file" type="file" accept=".csv,text/csv" /></div>
+                <div class="row between">
+                  <span class="muted small" id="lbl-import-count"></span>
+                  <div class="row">
+                    <button id="lbl-import-preview" class="ghost">Update preview</button>
+                    <button id="lbl-import-open" class="ghost">Open preview in browser</button>
+                    <button id="lbl-import-print" class="primary">Print</button>
+                  </div>
+                </div>
+                <p id="label-msg" class="msg"></p>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -229,80 +316,211 @@
         <section class="view" id="view-reports">
           <div class="view-head">
             <div><h1>Reports</h1><p class="muted small">Money and stock for the shop on this PC.</p></div>
-            <div class="row"><input id="report-date" type="date" /><button id="report-run" class="ghost">Run</button></div>
+            <span class="pill" id="report-day-pill"></span>
           </div>
-          <div class="panel">
-            <div class="cards" id="report-cards"></div>
-            <table class="list">
-              <thead><tr><th>Item type</th><th class="num">Pieces</th><th class="num">Revenue</th></tr></thead>
-              <tbody id="report-types"></tbody>
-            </table>
+
+          <div class="tabs" id="report-tabs">
+            <button class="tab active" data-rep="overview">Overview</button>
+            <button class="tab" data-rep="custom">Custom reports</button>
+            <button class="tab" data-rep="audit">Audit logs</button>
           </div>
-          <div class="panel">
-            <div class="row between"><h2>Audit log</h2><button id="audit-refresh" class="ghost">Refresh</button></div>
-            <table class="list">
-              <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead>
-              <tbody id="audit-table"></tbody>
-            </table>
+
+          <div class="view-body">
+            <div class="tab-panel" id="tab-rep-overview">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Overview</h2>
+                  <div class="row"><input id="report-date" type="date" /><button id="report-run" class="primary">Run</button></div>
+                </div>
+                <div class="cards" id="report-cards"></div>
+                <div class="table-wrap">
+                  <table class="list">
+                    <thead><tr><th>Item type</th><th class="num">Pieces</th><th class="num">Revenue</th></tr></thead>
+                    <tbody id="report-types"></tbody>
+                  </table>
+                </div>
+                <p id="report-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-rep-custom">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Custom reports</h2>
+                  <div class="row">
+                    <button id="custom-print" class="ghost">Print to PDF</button>
+                    <button id="custom-run" class="primary">Run</button>
+                  </div>
+                </div>
+                <div class="grid3">
+                  <label>Report <select id="custom-kind">
+                    <option value="by_day">Sales by day</option>
+                    <option value="by_type">Sales by item type</option>
+                    <option value="by_item">Sales by item</option>
+                    <option value="bills">All bills</option>
+                    <option value="stock">Stock on hand now</option>
+                    <option value="vouchers">Vouchers</option>
+                  </select></label>
+                  <label>From <input id="custom-from" type="date" /></label>
+                  <label>To <input id="custom-to" type="date" /></label>
+                </div>
+                <div id="custom-out"></div>
+                <p id="custom-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-rep-audit">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Audit logs</h2>
+                  <button id="audit-refresh" class="ghost">Refresh</button>
+                </div>
+                <div class="toolbar">
+                  <select id="audit-action" class="grow"><option value="">All actions</option></select>
+                  <input id="audit-from" type="date" />
+                  <input id="audit-to" type="date" />
+                  <button id="audit-run" class="primary">Show</button>
+                </div>
+                <div class="table-wrap scroll-y">
+                  <table class="list">
+                    <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead>
+                    <tbody id="audit-table"></tbody>
+                  </table>
+                </div>
+                <p id="audit-msg" class="msg"></p>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- ADMIN -->
+        <!-- SETTINGS -->
         <section class="view" id="view-admin">
           <div class="view-head">
-            <div><h1>Shop settings</h1><p class="muted small">Rules, users and item types for this shop.</p></div>
+            <div><h1>Shop settings</h1><p class="muted small">Shop information, users, approval codes and item types.</p></div>
             <span class="pill" id="admin-role"></span>
           </div>
-          <div class="panel">
-            <h2>Shop settings</h2>
-            <form id="settings-form" class="form">
-              <div class="grid2">
-                <label>Business name <input name="business_name" /></label>
-                <label>Phone <input name="phone" /></label>
-                <label>Address <input name="address" /></label>
-                <label>Default discount % <input name="default_discount" type="number" step="0.5" /></label>
-                <label>Loyalty % <input name="loyalty_pct" type="number" step="0.5" /></label>
-                <label>Loyalty minimum (Rs.) <input name="loyalty_min" type="number" /></label>
-                <label>Exchange days <input name="exchange_days" type="number" /></label>
-                <label>Cost cipher (10 letters) <input name="cost_cipher" maxlength="10" /></label>
-              </div>
-              <label>Receipt footer <input name="receipt_footer" /></label>
-              <button class="primary" type="submit">Save settings</button>
-            </form>
-            <p id="settings-msg" class="msg"></p>
+
+          <div class="tabs" id="admin-tabs">
+            <button class="tab active" data-adm="shop">Shop info</button>
+            <button class="tab" data-adm="users">Users</button>
+            <button class="tab" data-adm="codes">Approval codes</button>
+            <button class="tab" data-adm="types">Item types</button>
           </div>
-          <div class="panel">
-            <h2>Users</h2>
-            <table class="list" id="users-table"><thead><tr><th>Name</th><th>Role</th><th>Approver</th><th></th></tr></thead><tbody></tbody></table>
-          </div>
-          <div class="panel">
-            <h2>Item types</h2>
-            <div id="types-list" class="types-list"></div>
-            <form id="type-form" class="form">
-              <div class="grid2">
-                <label>Name <input name="name" required /></label>
-                <label>Sizes, comma separated <input name="sizes" placeholder="S,M,L,XL" required /></label>
+
+          <div class="view-body">
+            <div class="tab-panel" id="tab-adm-shop">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Shop information</h2>
+                  <div class="row">
+                    <button id="settings-edit" class="ghost">Edit settings</button>
+                    <button id="settings-save" class="primary hidden">Save</button>
+                    <button id="settings-cancel" class="ghost hidden">Cancel</button>
+                  </div>
+                </div>
+                <form id="settings-form" class="form locked">
+                  <h3>Business</h3>
+                  <div class="grid3">
+                    <label>Business name <input name="business_name" /></label>
+                    <label>Phone <input name="phone" /></label>
+                    <label>Address <input name="address" /></label>
+                  </div>
+                  <h3>Standards</h3>
+                  <div class="grid3">
+                    <label>Default discount % <input name="default_discount" type="number" step="0.5" /></label>
+                    <label>Marked price times cost <input name="marked_multiplier" type="number" step="0.05" /></label>
+                    <label>Exchange days <input name="exchange_days" type="number" /></label>
+                    <label>Low stock warning <input name="low_stock" type="number" /></label>
+                  </div>
+                  <h3>Loyalty</h3>
+                  <div class="grid3">
+                    <label>Loyalty % <input name="loyalty_pct" type="number" step="0.5" /></label>
+                    <label>Loyalty minimum <input name="loyalty_min" type="number" /></label>
+                  </div>
+                  <h3>Receipt and footer</h3>
+                  <label>Receipt footer <input name="receipt_footer" /></label>
+                  <label>Tax note <input name="tax_note" /></label>
+                  <h3>Labels</h3>
+                  <label>Business name on labels <input name="label_business_name" placeholder="Use the business name when empty" /></label>
+                  <h3>Cost cipher</h3>
+                  <p class="muted small">The ten letters that hide the cost on a label. Each letter stands for a digit, A = 0.</p>
+                  <div class="row">
+                    <input name="cost_cipher" id="cipher-input" type="password" maxlength="10" class="grow" />
+                    <button id="cipher-eye" class="ghost" type="button">View</button>
+                  </div>
+                </form>
+                <p id="settings-msg" class="msg"></p>
               </div>
-              <label class="check"><input type="checkbox" name="exchangeable" checked /> Exchangeable</label>
-              <button class="ghost" type="submit">Add item type</button>
-            </form>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-users">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Users</h2>
+                  <div class="row">
+                    <button id="user-new" class="ghost">Add user</button>
+                    <button id="my-password" class="ghost">Change my password</button>
+                  </div>
+                </div>
+                <p class="muted small">You can change your own password. Only the super admin can change another user's password.</p>
+                <table class="list">
+                  <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Approver</th><th></th></tr></thead>
+                  <tbody id="users-table"></tbody>
+                </table>
+                <p id="users-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-codes">
+              <div class="panel">
+                <div class="row between">
+                  <h2>Approval codes</h2>
+                  <button id="totp-show" class="ghost">Show my code setup</button>
+                </div>
+                <p class="muted small">The owner does not need a code. A manager uses their own code. A cashier can use the code of the owner or a manager.</p>
+                <div id="totp-out" class="setup-box"></div>
+                <h3>Approvers</h3>
+                <div id="approver-list" class="pick-list"></div>
+                <p id="totp-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-types">
+              <div class="panel">
+                <h2>Item types</h2>
+                <div id="types-list" class="types-list"></div>
+                <form id="type-form" class="form">
+                  <div class="grid2">
+                    <label>Name <input name="name" required /></label>
+                    <label>Sizes, comma separated <input name="sizes" placeholder="S,M,L,XL" required /></label>
+                  </div>
+                  <label class="check"><input type="checkbox" name="exchangeable" checked /> Exchangeable</label>
+                  <button class="ghost" type="submit">Add item type</button>
+                </form>
+                <p id="type-msg" class="msg"></p>
+              </div>
+            </div>
           </div>
         </section>
 
         <!-- PLATFORM -->
         <section class="view" id="view-platform">
           <div class="view-head">
-            <div><h1>Tenants</h1><p class="muted small">Make an instance, choose its apps, and control its fields.</p></div>
+            <div><h1>Tenants</h1><p class="muted small">Make an instance, choose its apps, and control its fields and users.</p></div>
             <button id="tenant-new" class="primary">New tenant</button>
           </div>
-          <div class="panel">
-            <div class="table-wrap">
-              <table class="list">
-                <thead><tr><th>Business</th><th>Code</th><th>Apps</th><th>Status</th><th></th></tr></thead>
-                <tbody id="tenant-table"></tbody>
-              </table>
+          <div class="view-body">
+            <div class="tab-panel">
+              <div class="panel">
+                <div class="table-wrap">
+                  <table class="list">
+                    <thead><tr><th>Business</th><th>Code</th><th>Apps</th><th>Status</th><th></th></tr></thead>
+                    <tbody id="tenant-table"></tbody>
+                  </table>
+                </div>
+                <p id="tenant-msg" class="msg"></p>
+              </div>
             </div>
-            <p id="tenant-msg" class="msg"></p>
           </div>
         </section>
       </main>
@@ -311,23 +529,56 @@
     </div>
 
     <dialog id="profile-dialog" class="dialog">
-      <form method="dialog" class="dialog-head"><h2>My profile</h2><button class="ghost">Close</button></form>
-      <form id="profile-form" class="form">
+      <div class="dialog-head"><h2>My profile</h2><button class="dialog-x" type="button" data-close="profile-dialog">×</button></div>
+      <div class="small muted" id="profile-role"></div>
+      <form id="account-form" class="form" style="margin-top:12px">
         <label>Name <input name="name" required /></label>
-        <button class="primary" type="submit">Save name</button>
+        <label>Username (the login) <input name="username" required /></label>
+        <button class="primary" type="submit">Save account</button>
       </form>
-      <p id="profile-msg" class="msg"></p>
+      <p id="account-msg" class="msg"></p>
       <hr />
       <form id="password-form" class="form">
-        <label>Current PIN <input name="current_pin" type="password" inputmode="numeric" required /></label>
-        <label>New PIN <input name="pin" type="password" inputmode="numeric" required /></label>
-        <button class="ghost" type="submit">Change PIN</button>
+        <label>Current password <input name="current_password" type="password" autocomplete="current-password" required /></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" required /></label>
+        <button class="ghost" type="submit">Change password</button>
       </form>
       <p id="password-msg" class="msg"></p>
+      <hr />
+      <div class="detail-grid">
+        <span class="muted small">Tenant ID</span>
+        <strong class="mono" id="profile-tenant">—</strong>
+      </div>
+    </dialog>
+
+    <dialog id="label-settings-dialog" class="dialog">
+      <div class="dialog-head"><h2>Label and paper</h2><button class="dialog-x" type="button" data-close="label-settings-dialog">×</button></div>
+      <div class="grid2">
+        <label>Label width (in) <input id="lbl-w" type="number" step="0.1" min="0.5" value="2" /></label>
+        <label>Label height (in) <input id="lbl-h" type="number" step="0.1" min="0.5" value="2" /></label>
+        <label>Paper <select id="lbl-paper"></select></label>
+        <label>Paper width (mm) <input id="lbl-paper-w" type="number" min="20" value="210" /></label>
+        <label>Paper height (mm) <input id="lbl-paper-h" type="number" min="20" value="297" /></label>
+        <label>Page margin (mm) <input id="lbl-margin" type="number" min="0" value="8" /></label>
+        <label>Gap between labels (mm) <input id="lbl-gap" type="number" min="0" value="2" /></label>
+        <label>Columns <input id="lbl-cols" type="number" min="0" value="0" title="0 fits as many as the paper allows" /></label>
+        <label>Font scale <input id="lbl-font" type="number" step="0.1" min="0.5" max="3" value="1" /></label>
+      </div>
+      <div class="row wrap">
+        <label class="check"><input id="lbl-barcode" type="checkbox" checked /> Show barcode</label>
+        <label class="check"><input id="lbl-rotate" type="checkbox" /> Turn labels sideways</label>
+        <label class="check"><input id="lbl-business" type="checkbox" checked /> Business name on the label</label>
+      </div>
+      <p class="muted small" id="lbl-fit"></p>
+      <h3>What prints</h3>
+      <div id="label-fields" class="grid2"></div>
+      <div class="row dialog-actions">
+        <button id="lbl-settings-apply" class="primary" type="button">Apply and update preview</button>
+      </div>
     </dialog>
 
     <dialog id="ask-dialog" class="dialog">
-      <h2 id="ask-title">Confirm</h2>
+      <div class="dialog-head"><h2 id="ask-title">Confirm</h2><button class="dialog-x" type="button" id="ask-x">×</button></div>
       <div id="ask-body"></div>
       <p id="ask-msg" class="msg error"></p>
       <div class="row dialog-actions">
@@ -337,7 +588,7 @@
     </dialog>
 
     <dialog id="result-dialog" class="dialog">
-      <h2 id="result-title">Done</h2>
+      <div class="dialog-head"><h2 id="result-title">Done</h2><button class="dialog-x" type="button" id="result-x">×</button></div>
       <div id="result-body"></div>
       <div class="row dialog-actions">
         <button id="result-print" class="ghost" type="button">Print receipt</button>

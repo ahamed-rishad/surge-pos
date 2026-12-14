@@ -1,4 +1,14 @@
-# Shop Suite — local first
+# Surge POS — local first
+
+Version 0.5. A stock is one shipment and can hold many items, so one delivery is
+added in one go. The item list shows the stock number, filters by item type and
+sorts by name, newest stock or stock number. The stock pop-up edits the item
+information and the pieces together. Each import becomes a new stock and there is
+a CSV template to fill in. Labels has tabs (Custom, Bulk, Import), label and paper
+settings in a pop-up, and a preview you can open in the browser. Reports has tabs
+(Overview, Custom reports, Audit logs). Settings is locked until you press Edit
+settings, uses passwords instead of PINs, and keeps approval codes and item types
+in their own tabs. The owner never needs an approval code.
 
 Version 0.4. The Inventory app now has a tabs bar (Products, Add stock, Import stock).
 Stock is added as a stock: one product, its sizes and the pieces. Only sizes with

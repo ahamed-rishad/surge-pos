@@ -24,6 +24,22 @@ const state = {
   platformApps: [],
   view: '',
   invTab: 'products',
+  labelTab: 'custom',
+  reportTab: 'overview',
+  adminTab: 'shop',
+  stockType: '',
+  stockSort: 'name',
+  stocks: [],
+  shipItems: [],
+  labelCart: [],
+  bulkSelected: new Set(),
+  bulkRows: [],
+  importRows: [],
+  customReport: null,
+  settingsLocked: true,
+  platformTenant: null,
+  shopUsers: [],
+  showLabelFields: {},
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -146,12 +162,12 @@ function startTenant(data) {
   state.types = data.item_types || [];
   $('#login').classList.add('hidden');
   $('#shell').classList.remove('hidden');
-  $('#rail-title').textContent = 'Shop Suite';
-  $('#rail-sub').textContent = (state.tenant?.name || 'Shop') + (state.tenant?.code ? ' · ' + state.tenant.code : '');
+  $('#rail-title').textContent = 'Surge POS';
+  // A shop never sees its tenant code. The super admin sees it on the platform console.
+  $('#rail-sub').textContent = state.tenant?.name || 'Shop';
   setPosTitle();
   buildRail();
-  fillTypes();
-  renderCustomFields();
+
   $('#report-date').value = new Date().toISOString().slice(0, 10);
   $('#bill-discount').value = state.settings.default_discount || 20;
   const first = state.apps.includes('pos') ? 'pos' : state.apps.includes('inventory') ? 'inventory' : state.apps.includes('labels') ? 'labels' : 'reports';
@@ -171,10 +187,14 @@ function startPlatform(user) {
   state.scope = 'platform';
   $('#login').classList.add('hidden');
   $('#shell').classList.remove('hidden');
-  $('#rail-title').textContent = 'Shop Suite';
+  $('#rail-title').textContent = 'Surge POS';
   $('#rail-sub').textContent = 'Platform console';
   buildRail();
   showView('platform');
+  platformApi('/me').then((me) => {
+    state.platformTenant = me.tenant || null;
+    if (state.platformTenant?.code) $('#rail-sub').textContent = 'Platform · ' + state.platformTenant.code;
+  }).catch(() => {});
 }
 
 function availableViews() {
@@ -210,28 +230,27 @@ function showView(key) {
   $$('#app-nav .rail-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === key));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + key));
   $('#detail').innerHTML = '';
+  document.body.classList.toggle('no-detail', key === 'admin' || key === 'reports');
   if (key === 'pos') {
     $('#pos-device').textContent = 'Device ' + (state.settings.device_code || 'A');
     showPosTab(state.posTab || 'sell');
     refreshHeld();
   }
   if (key === 'inventory') {
+    loadStock();
+    loadStocks();
     renderInventoryDetail();
-    loadStock($('#stock-search')?.value || '');
-    showInvTab(state.invTab || 'products');
   }
   if (key === 'labels') {
-    renderLabelsDetail();
-    renderLabelFields();
-    updateLabelPreview();
+    showLabelTab(state.labelTab || 'custom');
+    loadStocks();
+    renderLabelPreview();
   }
   if (key === 'reports') {
-    renderReportsDetail();
-    runReport();
+    showReportTab(state.reportTab || 'overview');
   }
   if (key === 'admin') {
-    renderAdminDetail();
-    loadAdmin();
+    showAdminTab(state.adminTab || 'shop');
   }
   if (key === 'platform') {
     renderPlatformDetail();
@@ -257,7 +276,7 @@ $('#login-form')?.addEventListener('submit', async (e) => {
       e.target.reset();
       return boot();
     } catch (err2) {
-      $('#login-error').textContent = err2.status === 401 ? 'Wrong username or PIN.' : err2.message;
+      $('#login-error').textContent = err2.status === 401 ? 'Wrong username or password.' : err2.message;
     }
   }
 });
@@ -274,43 +293,62 @@ $('#rail-toggle')?.addEventListener('click', () => {
   localStorage.setItem('rail', rail.classList.contains('open') ? '1' : '0');
 });
 
-/* ------------------------------- profile --------------------------------- */
-
 $('#profile-btn')?.addEventListener('click', () => {
   const dialog = $('#profile-dialog');
-  $('#profile-form').classList.toggle('hidden', state.scope === 'platform');
-  $('#profile-form').elements.name.value = state.me?.name || '';
-  $('#profile-msg').textContent = '';
+  const platform = state.scope === 'platform';
+  $('#account-form').classList.toggle('hidden', platform);
+  $('#account-form').elements.name.value = state.me?.name || '';
+  $('#account-form').elements.username.value = state.me?.username || '';
+  $('#profile-role').textContent = (state.me?.role || '') + (platform ? ' · platform console' : '');
+  const code = platform ? state.platformTenant?.code : state.tenant?.code;
+  $('#profile-tenant').textContent = code || '—';
+  $('#account-msg').textContent = '';
   $('#password-msg').textContent = '';
   $('#password-form').reset();
   dialog.showModal();
 });
 
-$('#profile-form')?.addEventListener('submit', async (e) => {
+$('#account-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const data = new FormData(e.target);
+  const body = { name: data.get('name'), username: data.get('username') };
   try {
-    const res = await api('/users/me/profile', { body: { name: new FormData(e.target).get('name') } });
-    state.me = res.user;
-    $('#profile-msg').textContent = 'Saved.';
-    toast('Name saved.');
+    if (state.scope === 'platform') await platformApi('/me/account', { body });
+    const res = await api('/users/me/account', { body }).catch((err) => {
+      if (state.scope === 'platform') return null;
+      throw err;
+    });
+    if (res?.user) state.me = res.user;
+    $('#account-msg').textContent = 'Saved.';
+    toast('Account saved.');
   } catch (err) {
-    $('#profile-msg').textContent = err.message;
+    $('#account-msg').textContent = err.message;
   }
 });
 
 $('#password-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const data = new FormData(e.target);
-  const body = { current_pin: data.get('current_pin'), pin: data.get('pin') };
+  const body = {
+    current_password: data.get('current_password'),
+    password: data.get('password'),
+  };
   try {
-    if (state.scope === 'platform') await platformApi('/me/pin', { body });
-    else await api('/users/me/pin', { body });
-    $('#password-msg').textContent = 'PIN changed.';
+    if (state.scope === 'platform') await platformApi('/me/password', { body });
+    else await api('/users/me/password', { body });
+    $('#password-msg').textContent = 'Password changed.';
     e.target.reset();
   } catch (err) {
     $('#password-msg').textContent = err.message;
   }
 });
+
+// Every pop-up closes with the x.
+$$('[data-close]').forEach((b) =>
+  b.addEventListener('click', () => document.getElementById(b.dataset.close)?.close())
+);
+$('#ask-x')?.addEventListener('click', () => $('#ask-dialog').close());
+$('#result-x')?.addEventListener('click', () => $('#result-dialog').close());
 
 /* -------------------------------- POS ------------------------------------ */
 
@@ -1036,16 +1074,23 @@ function renderExchangePanel() {
 async function startReturnLine(kind, lineId) {
   const bill = kind === 'return' ? state.returnBill : state.exchangeBill;
   if (!bill) return;
+  // The owner approves without a code. A manager uses their own code.
+  // A cashier uses the code of the owner or a manager.
+  const isOwner = state.me?.role === 'admin';
   const res = await openAsk({
     title: 'Approve this return',
     html: `<label class="check"><input type="checkbox" data-field="checklist" /> Hang tag is on, the item is not worn or washed, and it is not innerwear</label>
-      <label>Approval code from an Admin or Manager
+      ${
+        isOwner
+          ? '<p class="muted small">You are the owner, so no approval code is needed.</p>'
+          : `<label>Approval code from the owner or a manager
         <input data-field="approval" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" />
-      </label>`,
+      </label>`
+      }`,
     okText: 'Return item',
     validate: (v) => {
       if (!v.checklist) return 'Tick the checklist first.';
-      if (!String(v.approval || '').trim()) return 'The approval code is needed.';
+      if (!isOwner && !String(v.approval || '').trim()) return 'The approval code is needed.';
       return '';
     },
   });
@@ -1053,7 +1098,7 @@ async function startReturnLine(kind, lineId) {
   try {
     const updated = await api('/bills/' + bill.id + '/return-line', {
       method: 'POST',
-      body: { line_id: lineId, approval: String(res.approval).trim(), checklist_ok: true },
+      body: { line_id: lineId, approval: String(res.approval || '').trim(), checklist_ok: true },
     });
     setBill(updated);
     if (kind === 'return') renderReturnPanel();
@@ -1181,15 +1226,24 @@ $('#bill-clear')?.addEventListener('click', async () => {
 
 /* ----------------------------- inventory --------------------------------- */
 
+const STOCK_REASONS = ['correction', 'received', 'damaged', 'lost', 'theft', 'found'];
+
+function detailTabBar(tab) {
+  return `<div class="tabs" id="detail-tabs">
+    <button class="tab ${tab === 'overview' ? 'active' : ''}" data-det="overview">Overview</button>
+    <button class="tab ${tab === 'audit' ? 'active' : ''}" data-det="audit">Audit log</button>
+  </div>`;
+}
+
 function renderInventoryDetail() {
   const row = state.selectedStock;
   const d = $('#detail');
   if (!row) {
     d.innerHTML =
-      '<div class="panel detail-panel"><h3>Item detail</h3><p class="empty-tip">Pick an item in the list to see its stock and moves.</p></div>' +
-      inventoryCustomFieldsPanel();
+      '<div class="panel detail-panel"><h3>Item detail</h3><p class="empty-tip">Pick an item in the list to see its stock and audit log.</p></div>';
     return;
   }
+  const tab = state.detailTab || 'overview';
   const customRows = state.fields
     .filter((f) => f.app_key === 'inventory')
     .map((f) => {
@@ -1206,61 +1260,74 @@ function renderInventoryDetail() {
       return `<button class="ghost size-chip" data-id="${hit ? esc(hit.id) : ''}" data-size="${esc(size)}">${esc(size)} · ${hit ? hit.qty : '—'}</button>`;
     })
     .join('');
-  const moves = state.selectedMoves
-    .slice(0, 8)
-    .map(
-      (m) =>
-        `<tr><td>${esc((m.created_at || '').replace('T', ' ').slice(0, 16))}</td><td>${esc(m.kind)}</td><td class="num">${m.qty}</td></tr>`
-    )
-    .join('');
+
+  const overview = `
+    <div class="row between"><h3>${esc(row.custom_name)}</h3><span class="pill">${row.qty} in stock</span></div>
+    <p class="muted small mono">${esc(row.code)} · size ${esc(row.size)}${row.stock_number ? ' · ' + esc(row.stock_number) : ''}</p>
+    <div class="grid2" style="gap:8px">
+      <div><span class="muted small">Marked price</span><br><strong>${plain(row.marked_price)}</strong></div>
+      <div><span class="muted small">Cost code</span><br><strong class="mono">${esc(row.cost_code)}</strong></div>
+      <div><span class="muted small">Item type</span><br>${esc(row.item_type)}</div>
+      <div><span class="muted small">Brand</span><br>${esc(row.brand || '—')}</div>
+      <div><span class="muted small">Material</span><br>${esc(row.material || '—')}</div>
+      <div><span class="muted small">Stock it came in</span><br class="mono">${esc(row.stock_number || '—')}</div>
+    </div>
+    ${customRows ? '<hr><div class="grid2" style="gap:8px">' + customRows + '</div>' : ''}
+    <div style="margin-top:12px">
+      <h3>Sizes</h3>
+      <p class="muted small">Press a size to set its stock. A dash means no stock entry yet.</p>
+      <div class="row wrap">${variantChips}</div>
+    </div>
+    <div class="row" style="margin-top:12px"><button id="adjust-btn" class="primary">Edit item and stock</button></div>`;
+
+  const audit = `
+    <div class="row between"><h3>Audit log</h3><span class="pill">${state.selectedMoves.length} moves</span></div>
+    <table class="list"><thead><tr><th>When</th><th>Kind</th><th class="num">Qty</th><th>Stock</th><th>Detail</th></tr></thead><tbody>
+      ${
+        state.selectedMoves.length
+          ? state.selectedMoves
+              .map(
+                (m) => `<tr>
+        <td class="small">${esc((m.created_at || '').replace('T', ' ').slice(0, 16))}</td>
+        <td>${esc(m.kind)}</td>
+        <td class="num">${m.qty}</td>
+        <td class="mono small">${esc(m.stock_number || '—')}</td>
+        <td class="small muted">${esc([m.reason, m.user_name].filter(Boolean).join(' · ') || '—')}</td>
+      </tr>`
+              )
+              .join('')
+          : '<tr><td colspan="5" class="muted">No moves yet.</td></tr>'
+      }
+    </tbody></table>`;
+
   d.innerHTML = `
     <div class="panel detail-panel">
-      <div class="row between"><h3>${esc(row.custom_name)}</h3><span class="pill">${row.qty} in stock</span></div>
-      <p class="muted small mono">${esc(row.code)} · ${esc(row.size)}</p>
-      <div class="grid2" style="gap:8px">
-        <div><span class="muted small">Marked price</span><br><strong>${plain(row.marked_price)}</strong></div>
-        <div><span class="muted small">Cost code</span><br><strong class="mono">${esc(row.cost_code)}</strong></div>
-        <div><span class="muted small">Item type</span><br>${esc(row.item_type)}</div>
-        <div><span class="muted small">Brand</span><br>${esc(row.brand || '—')}</div>
-      </div>
-      ${customRows ? '<hr><div class="grid2" style="gap:8px">' + customRows + '</div>' : ''}
-      <div style="margin-top:12px">
-        <h3>Sizes</h3>
-        <p class="muted small">Press a size to set its stock. A dash means no stock entry yet.</p>
-        <div class="row wrap">${variantChips}</div>
-      </div>
-      <div class="row" style="margin-top:12px"><button id="adjust-btn" class="ghost">Adjust stock</button></div>
-    </div>
-    <div class="panel detail-panel">
-      <h3>Last stock moves</h3>
-      <table class="list"><thead><tr><th>When</th><th>Kind</th><th class="num">Qty</th></tr></thead><tbody>
-        ${moves || '<tr><td colspan="3" class="muted">No moves yet.</td></tr>'}
-      </tbody></table>
+      ${detailTabBar(tab)}
+      <div style="margin-top:12px">${tab === 'audit' ? audit : overview}</div>
     </div>`;
+  $$('#detail-tabs .tab').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.detailTab = b.dataset.det;
+      renderInventoryDetail();
+    })
+  );
   $('#adjust-btn')?.addEventListener('click', () => adjustStock());
   $$('#detail .size-chip').forEach((b) =>
     b.addEventListener('click', () => {
       const hit = state.stockRows.find((r) => r.id === b.dataset.id);
-      adjustStock(
-        hit || { product_id: row.product_id, size: b.dataset.size, qty: 0, custom_name: row.custom_name }
-      );
+      adjustStock(hit || { product_id: row.product_id, item_type_id: row.item_type_id, custom: {}, size: b.dataset.size, qty: 0, custom_name: row.custom_name, marked_price: row.marked_price, cost: row.cost });
     })
   );
 }
 
-function inventoryCustomFieldsPanel() {
-  const defs = state.fields.filter((f) => f.app_key === 'inventory');
-  if (!defs.length) return '';
-  return (
-    '<div class="panel detail-panel"><h3>Fields for this shop</h3><p class="muted small">The platform admin allows these fields.</p>' +
-    defs.map((f) => `<div class="type-chip"><span>${esc(f.label)}</span><span class="muted">${esc(f.type)}</span></div>`).join('') +
-    '</div>'
-  );
-}
-
-async function loadStock(query) {
+async function loadStock() {
+  const query = $('#stock-search')?.value || '';
+  const type = $('#stock-type')?.value || '';
+  const sort = $('#stock-sort')?.value || 'name';
   try {
-    const rows = await api('/skus?q=' + encodeURIComponent(query || ''));
+    const rows = await api(
+      '/skus?q=' + encodeURIComponent(query) + '&type=' + encodeURIComponent(type) + '&sort=' + encodeURIComponent(sort)
+    );
     state.stockRows = rows;
     const tbody = $('#stock-table');
     $('#inv-count').textContent = rows.length + (rows.length === 1 ? ' line' : ' lines');
@@ -1274,21 +1341,33 @@ async function loadStock(query) {
         <td class="num">${plain(r.marked_price)}</td>
         <td class="num mono">${esc(r.cost_code)}</td>
         <td class="num ${r.qty <= 0 ? 'low' : ''}">${r.qty}</td>
-        <td class="num"><button class="ghost adjust-row" data-id="${r.id}">Adjust</button></td>
+        <td class="mono small">${esc(r.stock_number || '—')}</td>
+        <td class="num"><button class="ghost adjust-row" data-id="${r.id}">Edit</button></td>
       </tr>`
           )
           .join('')
-      : '<tr><td colspan="7" class="muted">No items.</td></tr>';
+      : '<tr><td colspan="8" class="muted">No items.</td></tr>';
     $$('#stock-table tr.pick').forEach((tr) => tr.addEventListener('click', () => selectStock(tr.dataset.id)));
     $$('#stock-table .adjust-row').forEach((b) =>
       b.addEventListener('click', (e) => {
         e.stopPropagation();
-        selectStock(b.dataset.id).then(adjustStock);
+        selectStock(b.dataset.id).then(() => adjustStock());
       })
     );
+    fillTypeFilter();
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+function fillTypeFilter() {
+  const select = $('#stock-type');
+  if (!select || select.dataset.filled === '1') return;
+  select.innerHTML =
+    '<option value="">All item types</option>' +
+    state.types.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+  select.dataset.filled = '1';
+  select.value = state.stockType || '';
 }
 
 async function selectStock(id) {
@@ -1300,22 +1379,48 @@ async function selectStock(id) {
   renderInventoryDetail();
 }
 
-const STOCK_REASONS = ['correction', 'received', 'damaged', 'lost', 'theft', 'found'];
-
-// Stock is changed in a pop-up. The typed number becomes the new stock.
+// One pop-up for the item information and the stock.
 async function adjustStock(row) {
   const target = row || state.selectedStock;
   if (!target) return;
+  const typeOptions = state.types
+    .map((t) => `<option value="${esc(t.id)}" ${t.id === target.item_type_id ? 'selected' : ''}>${esc(t.name)}</option>`)
+    .join('');
+  const customFields = state.fields
+    .filter((f) => f.app_key === 'inventory')
+    .map(
+      (f) =>
+        `<label>${esc(f.label)}<input data-custom="${esc(f.field_key)}" value="${esc(target.custom?.[f.field_key] || '')}" /></label>`
+    )
+    .join('');
   const values = await openAsk({
-    title: 'Adjust stock',
+    title: 'Edit item and stock',
     html: `
-      <p class="muted small">${esc(target.custom_name || '')}${target.size ? ' · ' + esc(target.size) : ''} · <span class="mono">${esc(target.code || 'new code')}</span></p>
-      <label>Pieces in stock now <input data-field="set_qty" type="number" min="0" step="1" value="${Number(target.qty) || 0}" /></label>
-      <label>Reason <select data-field="reason">${STOCK_REASONS.map((r) => `<option value="${r}">${r}</option>`).join('')}</select></label>
+      <p class="muted small mono">${esc(target.code || 'new code')}${target.size ? ' · size ' + esc(target.size) : ''}</p>
+      <div class="grid2">
+        <label>Item type <select data-field="item_type_id">${typeOptions}</select></label>
+        <label>Name * <input data-field="custom_name" value="${esc(target.custom_name || '')}" /></label>
+        <label>Brand <input data-field="brand" value="${esc(target.brand || '')}" /></label>
+        <label>Material <input data-field="material" value="${esc(target.material || '')}" /></label>
+        <label>Country of origin <input data-field="origin" value="${esc(target.origin || '')}" /></label>
+        <label>Marked price (Rs.) <input data-field="marked_price" inputmode="decimal" value="${target.marked_price ? moneyInput(target.marked_price) : ''}" /></label>
+        ${
+          state.me?.role === 'admin'
+            ? `<label>Cost (Rs.) <input data-field="cost" inputmode="decimal" value="${target.cost ? moneyInput(target.cost) : ''}" /></label>`
+            : ''
+        }
+      </div>
+      ${customFields ? '<div class="grid2">' + customFields + '</div>' : ''}
+      <hr />
+      <div class="grid2">
+        <label>Pieces in stock now <input data-field="set_qty" type="number" min="0" step="1" value="${Number(target.qty) || 0}" /></label>
+        <label>Reason <select data-field="reason">${STOCK_REASONS.map((r) => `<option value="${r}">${r}</option>`).join('')}</select></label>
+      </div>
       <label>Note <input data-field="note" placeholder="Optional" /></label>
-      <p class="muted small">The number you type becomes the new stock. The old value stays in the stock ledger.</p>`,
-    okText: 'Save stock',
+      <p class="muted small">The number you type becomes the new stock. The old value stays in the audit log.</p>`,
+    okText: 'Save',
     validate: (v) => {
+      if (!String(v.custom_name || '').trim()) return 'The item needs a name.';
       const n = Number(v.set_qty);
       if (String(v.set_qty).trim() === '' || !Number.isFinite(n) || n < 0) return 'Enter a quantity of 0 or more.';
       if (!Number.isInteger(n)) return 'Use whole pieces only.';
@@ -1323,137 +1428,351 @@ async function adjustStock(row) {
     },
   });
   if (!values) return;
+  const custom = {};
+  $$('#ask-body [data-custom]').forEach((el) => {
+    custom[el.dataset.custom] = el.value;
+  });
   try {
     const res = await api('/stock/adjust', {
       body: {
         sku_id: target.id || '',
         product_id: target.product_id || '',
         size: target.size || '',
+        item_type_id: values.item_type_id,
+        custom_name: values.custom_name,
+        brand: values.brand,
+        material: values.material,
+        origin: values.origin,
+        marked_price: values.marked_price,
+        ...(state.me?.role === 'admin' ? { cost: values.cost } : {}),
+        custom,
         set_qty: Number(values.set_qty),
         reason: values.reason,
         note: String(values.note || ''),
       },
     });
-    toast(res.changed ? 'Stock is now ' + res.qty + '.' : 'Stock did not change.');
-    await loadStock($('#stock-search')?.value || '');
+    toast(res.changed || res.info_changed ? 'Item saved. Stock is now ' + res.qty + '.' : 'Nothing changed.');
+    await loadStock();
     await selectStock(res.sku.id);
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-/* The inventory tabs. Products, Add stock and Import stock are separate screens. */
-function showInvTab(tab) {
-  state.invTab = tab;
-  $$('#inv-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.inv === tab));
-  ['products', 'add', 'import'].forEach((key) => $('#tab-inv-' + key)?.classList.toggle('hidden', key !== tab));
-  if (tab === 'products') loadStock($('#stock-search')?.value || '');
-  if (tab === 'add') setTimeout(() => $('#product-form')?.elements.custom_name?.focus(), 0);
+/* ---------------------------- add a new stock ----------------------------- */
+
+let shipUid = 0;
+
+function blankShipItem() {
+  return {
+    uid: 'it' + ++shipUid,
+    item_type_id: state.types[0]?.id || '',
+    custom_name: '',
+    brand: '',
+    material: '',
+    origin: '',
+    cost: '',
+    target_price: '',
+    marked_price: '',
+    sizes: {},
+    custom: {},
+  };
 }
 
-$$('#inv-tabs .tab').forEach((b) => b.addEventListener('click', () => showInvTab(b.dataset.inv)));
-
-$('#stock-search')?.addEventListener('input', (e) => loadStock(e.target.value));
-$('#stock-refresh')?.addEventListener('click', () => loadStock($('#stock-search').value));
-
-function fillTypes() {
-  const select = $('#product-type');
-  if (!select) return;
-  select.innerHTML = state.types.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
-  const preferred = state.types.find((t) => /trouser/i.test(t.name)) || state.types[0];
-  if (preferred) select.value = preferred.id;
-  renderSizeGrid();
+function collectShipCards() {
+  state.shipItems = $$('#ship-items .ship-item').map((card) => {
+    const get = (name) => card.querySelector('[data-f="' + name + '"]')?.value ?? '';
+    const sizes = {};
+    card.querySelectorAll('[data-size]').forEach((i) => {
+      sizes[i.dataset.size] = i.value;
+    });
+    const custom = {};
+    card.querySelectorAll('[data-custom]').forEach((i) => {
+      custom[i.dataset.custom] = i.value;
+    });
+    return {
+      uid: card.dataset.uid,
+      item_type_id: get('item_type_id'),
+      custom_name: get('custom_name'),
+      brand: get('brand'),
+      material: get('material'),
+      origin: get('origin'),
+      cost: get('cost'),
+      target_price: get('target_price'),
+      marked_price: get('marked_price'),
+      sizes,
+      custom,
+    };
+  });
 }
 
-function renderSizeGrid() {
-  const type = state.types.find((t) => t.id === $('#product-type')?.value);
-  const grid = $('#size-grid');
-  if (!grid) return;
-  grid.innerHTML = (type?.sizes || ['S', 'M', 'L'])
-    .map((size) => `<label class="size-cell"><span>${esc(size)}</span><input type="number" min="0" value="0" data-size="${esc(size)}"></label>`)
-    .join('');
-}
-
-$('#product-type')?.addEventListener('change', renderSizeGrid);
-
-function renderCustomFields() {
-  const wrap = $('#custom-fields');
+function renderShipItems() {
+  const wrap = $('#ship-items');
   if (!wrap) return;
-  const defs = state.fields.filter((f) => f.app_key === 'inventory');
-  wrap.innerHTML = defs
-    .map((f) => {
-      const name = `custom_${f.field_key}`;
-      if (f.type === 'select') {
-        return `<label>${esc(f.label)}${f.required ? ' *' : ''}<select name="${name}" data-field="${esc(f.field_key)}">${(f.options || [])
-          .map((o) => `<option value="${esc(o)}">${esc(o)}</option>`)
-          .join('')}</select></label>`;
-      }
-      const type = f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
-      return `<label>${esc(f.label)}${f.required ? ' *' : ''}<input name="${name}" data-field="${esc(f.field_key)}" type="${type}" ${f.required ? 'required' : ''} /></label>`;
+  if (!state.shipItems.length) state.shipItems = [blankShipItem()];
+  wrap.innerHTML = state.shipItems
+    .map((item, index) => {
+      const type = state.types.find((t) => t.id === item.item_type_id) || state.types[0];
+      const sizes = type?.sizes || ['S', 'M', 'L'];
+      const customFields = state.fields
+        .filter((f) => f.app_key === 'inventory')
+        .map(
+          (f) => `<label>${esc(f.label)}${f.required ? ' *' : ''}<input data-custom="${esc(f.field_key)}" value="${esc(item.custom?.[f.field_key] || '')}" /></label>`
+        )
+        .join('');
+      return `<div class="ship-item" data-uid="${esc(item.uid)}">
+        <div class="ship-item-head">
+          <span class="ship-title">Item ${index + 1}</span>
+          ${index > 0 ? '<button class="ghost danger-text ship-remove" type="button">Remove</button>' : ''}
+        </div>
+        <div class="grid3">
+          <label>Item type * <select data-f="item_type_id">${state.types
+            .map((t) => `<option value="${esc(t.id)}" ${t.id === item.item_type_id ? 'selected' : ''}>${esc(t.name)}</option>`)
+            .join('')}</select></label>
+          <label>Name * <input data-f="custom_name" value="${esc(item.custom_name)}" placeholder="e.g. Slim fit chino" /></label>
+          <label>Brand <input data-f="brand" value="${esc(item.brand)}" /></label>
+          <label>Material <input data-f="material" value="${esc(item.material)}" /></label>
+          <label>Country of origin <input data-f="origin" value="${esc(item.origin)}" /></label>
+          <label>Cost (Rs.) * <input data-f="cost" inputmode="decimal" value="${esc(item.cost)}" placeholder="1500" /></label>
+          <label>Target price (Rs.) * <input data-f="target_price" inputmode="decimal" value="${esc(item.target_price)}" placeholder="2000" /></label>
+          <label>Marked price (Rs.) <input data-f="marked_price" inputmode="decimal" value="${esc(item.marked_price)}" placeholder="2500" /></label>
+        </div>
+        ${customFields ? '<div class="grid3">' + customFields + '</div>' : ''}
+        <div>
+          <span class="muted small">Pieces received for each size *</span>
+          <div class="size-grid">${sizes
+            .map(
+              (size) =>
+                `<label class="size-cell"><span>${esc(size)}</span><input type="number" min="0" value="${esc(item.sizes?.[size] ?? '')}" data-size="${esc(size)}"></label>`
+            )
+            .join('')}</div>
+        </div>
+      </div>`;
     })
     .join('');
+  bindShipItems();
 }
 
-$('#product-form')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const form = e.target;
-  const data = new FormData(form);
-  // Only sizes with pieces become stock. A size with 0 is just a variant of the item type.
-  const sizes = $$('#size-grid input')
-    .map((i) => ({ size: i.dataset.size, qty: Math.max(0, Math.round(Number(i.value) || 0)) }))
-    .filter((s) => s.qty > 0);
-  if (!sizes.length) {
-    showResult({
-      title: 'No pieces',
-      html: '<p>Type the pieces received for at least one size. A size with 0 pieces is not stock.</p>',
-    });
+function shipPieces(item) {
+  return Object.values(item.sizes || {}).reduce((s, v) => s + Math.max(0, Math.round(Number(v) || 0)), 0);
+}
+
+function paintShipSummary() {
+  const items = state.shipItems.filter((it) => it.custom_name.trim() && shipPieces(it) > 0);
+  const pieces = items.reduce((s, it) => s + shipPieces(it), 0);
+  const el = $('#ship-summary');
+  if (el) el.textContent = items.length ? items.length + ' item(s), ' + pieces + ' piece(s)' : 'No item yet.';
+}
+
+function bindShipItems() {
+  $$('#ship-items .ship-remove').forEach((b) =>
+    b.addEventListener('click', () => {
+      collectShipCards();
+      const uid = b.closest('.ship-item').dataset.uid;
+      state.shipItems = state.shipItems.filter((i) => i.uid !== uid);
+      renderShipItems();
+      paintShipSummary();
+    })
+  );
+  $$('#ship-items [data-f="item_type_id"]').forEach((sel) =>
+    sel.addEventListener('change', () => {
+      collectShipCards();
+      const uid = sel.closest('.ship-item').dataset.uid;
+      const item = state.shipItems.find((i) => i.uid === uid);
+      if (item) item.item_type_id = sel.value;
+      renderShipItems();
+      paintShipSummary();
+    })
+  );
+  $$('#ship-items input').forEach((i) =>
+    i.addEventListener('input', () => {
+      collectShipCards();
+      paintShipSummary();
+    })
+  );
+  // target price fills the marked price
+  $$('#ship-items [data-f="target_price"]').forEach((i) =>
+    i.addEventListener('input', () => {
+      const mult = Number(state.settings.marked_multiplier || 1.25);
+      const target = Number(String(i.value).replace(/[^0-9.]/g, ''));
+      const marked = i.closest('.ship-item').querySelector('[data-f="marked_price"]');
+      if (marked) marked.value = target ? (target * mult).toFixed(2) : '';
+      collectShipCards();
+    })
+  );
+}
+
+async function saveShipment() {
+  collectShipCards();
+  const items = state.shipItems
+    .filter((it) => it.custom_name.trim() || shipPieces(it) > 0)
+    .map((it) => ({
+      item_type_id: it.item_type_id,
+      custom_name: it.custom_name,
+      brand: it.brand,
+      material: it.material,
+      origin: it.origin,
+      cost: it.cost,
+      target_price: it.target_price,
+      marked_price: it.marked_price,
+      custom: it.custom,
+      sizes: Object.entries(it.sizes || {})
+        .map(([size, qty]) => ({ size, qty: Math.max(0, Math.round(Number(qty) || 0)) }))
+        .filter((s) => s.qty > 0),
+    }));
+  if (!items.length) {
+    showResult({ title: 'No item', html: '<p>Add at least one item with pieces to this stock.</p>' });
     return;
   }
-  const custom = {};
-  $$('#custom-fields [data-field]').forEach((el) => {
-    custom[el.dataset.field] = el.value;
-  });
-  const body = {
-    item_type_id: data.get('item_type_id'),
-    custom_name: data.get('custom_name'),
-    brand: data.get('brand'),
-    material: data.get('material'),
-    origin: data.get('origin'),
-    cost: data.get('cost'),
-    marked_price: data.get('marked_price'),
-    target_price: data.get('target_price'),
-    supplier: data.get('supplier'),
-    custom,
-    sizes,
-  };
   try {
-    const res = await api('/products', { body });
-    const pieces = sizes.reduce((s, x) => s + x.qty, 0);
-    form.reset();
-    renderSizeGrid();
-    renderCustomFields();
-    const { item_types } = await api('/bootstrap');
-    state.types = item_types;
-    fillTypes();
-    await loadStock('');
+    const res = await api('/stocks', {
+      body: {
+        supplier: $('#ship-supplier')?.value || '',
+        invoice_no: $('#ship-invoice')?.value || '',
+        note: $('#ship-note')?.value || '',
+        items,
+      },
+    });
+    state.shipItems = [];
+    if ($('#ship-supplier')) $('#ship-supplier').value = '';
+    if ($('#ship-invoice')) $('#ship-invoice').value = '';
+    if ($('#ship-note')) $('#ship-note').value = '';
+    renderShipItems();
+    paintShipSummary();
+    await loadStock();
+    await loadStocks();
     showInvTab('products');
     showResult({
       title: 'Stock saved',
-      html: `<p>${esc(body.custom_name)} is in stock with ${pieces} piece${pieces === 1 ? '' : 's'}.</p>
-        <p class="muted small">${res.skus.map((s) => esc(s.size) + ' · ' + esc(s.code) + ' · ' + s.qty + ' pc').join('<br>')}</p>`,
+      html: `<div class="totals"><div><span class="muted">Stock</span><strong class="mono">${esc(res.number)}</strong></div>
+        <div><span class="muted">Items</span><strong>${res.items.length}</strong></div>
+        <div class="grand"><span>Pieces</span><strong>${res.pieces}</strong></div></div>
+        <p class="small">${res.items.map((i) => esc(i.name) + ': ' + i.skus.map((s) => esc(s.size) + ' · ' + esc(s.code) + ' · ' + s.qty).join(', ')).join('<br>')}</p>
+        ${res.errors?.length ? '<p class="muted small">' + res.errors.map(esc).join('<br>') + '</p>' : ''}`,
     });
   } catch (err) {
     showResult({ title: 'Not saved', html: `<p>${esc(err.message)}</p>` });
   }
-});
+}
 
-// target -> marked price preview
-$('#product-form')?.addEventListener('input', (e) => {
-  if (e.target.name !== 'target_price') return;
-  const mult = Number(state.settings.marked_multiplier || 1.25);
-  const target = Number(String(e.target.value).replace(/[^0-9.]/g, ''));
-  const field = $('#product-form').querySelector('[name="marked_price"]');
-  field.value = target ? (target * mult).toFixed(2) : '';
+/* ------------------------------- stocks list ------------------------------ */
+
+async function loadStocks() {
+  try {
+    state.stocks = await api('/stocks');
+    renderStockPickers();
+  } catch (err) {
+    state.stocks = [];
+  }
+}
+
+function renderStockPickers() {
+  const exportList = $('#export-stocks');
+  if (exportList) {
+    exportList.innerHTML = state.stocks.length
+      ? state.stocks
+          .map(
+            (s) => `<label class="pick-row"><input type="checkbox" class="export-pick" value="${esc(s.id)}" />
+        <span class="meta grow"><strong>${esc(s.number)}</strong>
+        <span class="muted small">${esc(s.supplier || 'No supplier')} · ${s.item_count} item(s) · ${s.pieces} piece(s) · ${esc((s.created_at || '').slice(0, 10))}${s.source === 'opening' ? ' · opening stock' : ''}</span></span></label>`
+          )
+          .join('')
+      : '<p class="empty-tip">No stock yet.</p>';
+  }
+  const bulkList = $('#bulk-stocks');
+  if (bulkList) {
+    bulkList.innerHTML = state.stocks.length
+      ? state.stocks
+          .map(
+            (s) => `<label class="pick-row"><input type="checkbox" class="bulk-pick" value="${esc(s.id)}" ${state.bulkSelected.has(s.id) ? 'checked' : ''} />
+        <span class="meta grow"><strong>${esc(s.number)}</strong>
+        <span class="muted small">${s.item_count} item(s) · ${s.pieces} piece(s) · ${esc((s.created_at || '').slice(0, 10))}</span></span></label>`
+          )
+          .join('')
+      : '<p class="empty-tip">No stock yet. Add stock in the Inventory app.</p>';
+    $$('#bulk-stocks .bulk-pick').forEach((cb) =>
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.bulkSelected.add(cb.value);
+        else state.bulkSelected.delete(cb.value);
+      })
+    );
+  }
+}
+
+async function downloadCsv(path, fallbackName) {
+  const res = await fetch(path, { credentials: 'same-origin' });
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { csv: text, filename: fallbackName };
+  }
+  if (!res.ok) throw new Error(data.error || 'The file was not made.');
+  const blob = new Blob([data.csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = data.filename || fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+/* the inventory tabs: products, add, import and export are separate screens */
+function showInvTab(tab) {
+  state.invTab = tab;
+  $$('#inv-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.inv === tab));
+  ['products', 'add', 'import', 'export'].forEach((key) => $('#tab-inv-' + key)?.classList.toggle('hidden', key !== tab));
+  if (tab === 'products') loadStock();
+  if (tab === 'add') {
+    if (!state.shipItems.length) state.shipItems = [blankShipItem()];
+    renderShipItems();
+    paintShipSummary();
+    setTimeout(() => $('#ship-items [data-f="custom_name"]')?.focus(), 0);
+  }
+  if (tab === 'export') loadStocks();
+}
+
+$$('#inv-tabs .tab').forEach((b) => b.addEventListener('click', () => showInvTab(b.dataset.inv)));
+
+$('#stock-search')?.addEventListener('input', () => loadStock());
+$('#stock-type')?.addEventListener('change', () => {
+  state.stockType = $('#stock-type').value;
+  loadStock();
+});
+$('#stock-sort')?.addEventListener('change', () => {
+  state.stockSort = $('#stock-sort').value;
+  loadStock();
+});
+$('#stock-refresh')?.addEventListener('click', () => loadStock());
+
+$('#ship-add-item')?.addEventListener('click', () => {
+  collectShipCards();
+  state.shipItems.push(blankShipItem());
+  renderShipItems();
+  paintShipSummary();
+  $('#ship-items .ship-item:last-child [data-f="custom_name"]')?.focus();
+});
+$('#ship-save')?.addEventListener('click', saveShipment);
+
+$('#export-labels')?.addEventListener('click', async () => {
+  const ids = $$('#export-stocks .export-pick').filter((c) => c.checked).map((c) => c.value);
+  try {
+    await downloadCsv('/api/labels.csv' + (ids.length ? '?stock_id=' + ids.join(',') : ''), 'labels.csv');
+    $('#export-msg').textContent = 'The file is downloaded. Open it in the Labels app.';
+  } catch (err) {
+    $('#export-msg').textContent = err.message;
+  }
+});
+$('#export-refresh')?.addEventListener('click', loadStocks);
+
+$('#csv-template')?.addEventListener('click', async () => {
+  try {
+    await downloadCsv('/api/stock/import-template', 'stock-import-template.csv');
+  } catch (err) {
+    toast(err.message, true);
+  }
 });
 
 $('#csv-import')?.addEventListener('click', async () => {
@@ -1461,13 +1780,18 @@ $('#csv-import')?.addEventListener('click', async () => {
   if (!file) return toast('Choose a CSV file first.', true);
   const csv = await file.text();
   try {
-    const res = await api('/stock/import', { body: { csv } });
+    const res = await api('/stock/import', {
+      body: { csv, supplier: $('#csv-supplier')?.value || '', invoice_no: $('#csv-invoice')?.value || '' },
+    });
     $('#csv-msg').textContent = '';
-    await loadStock('');
+    await loadStock();
+    await loadStocks();
     showInvTab('products');
     showResult({
-      title: 'Import done',
-      html: `<p>Sizes added: ${res.created}. Pieces added: ${res.added}.</p>
+      title: 'Stock imported',
+      html: `<div class="totals"><div><span class="muted">Stock</span><strong class="mono">${esc(res.number)}</strong></div>
+        <div><span class="muted">Items</span><strong>${res.items}</strong></div>
+        <div class="grand"><span>Pieces</span><strong>${res.pieces}</strong></div></div>
         ${res.errors.length ? '<p class="muted small">' + res.errors.map(esc).join('<br>') + '</p>' : ''}`,
     });
   } catch (err) {
@@ -1488,31 +1812,25 @@ const PAPER_SIZES = {
 
 function initLabelControls() {
   const select = $('#lbl-paper');
-  if (!select || select.options.length) return;
-  select.innerHTML = Object.keys(PAPER_SIZES)
-    .map((k) => `<option value="${k}">${k}</option>`)
-    .join('');
-  select.value = 'A4';
-  select.addEventListener('change', () => {
-    const size = PAPER_SIZES[select.value];
-    if (size) {
-      $('#lbl-paper-w').value = size[0];
-      $('#lbl-paper-h').value = size[1];
-    }
-  });
-  $('#lbl-paper-w')?.addEventListener('input', () => (select.value = 'Custom'));
-  $('#lbl-paper-h')?.addEventListener('input', () => (select.value = 'Custom'));
-  ['#lbl-w', '#lbl-h', '#lbl-margin', '#lbl-gap', '#lbl-cols', '#lbl-font', '#lbl-barcode', '#lbl-rotate'].forEach((sel) =>
-    $(sel)?.addEventListener('input', () => updateLabelPreview())
-  );
-  $('#lbl-barcode')?.addEventListener('change', () => updateLabelPreview());
-  $('#lbl-rotate')?.addEventListener('change', () => updateLabelPreview());
-  $('#label-file')?.addEventListener('change', loadLabelCsv);
-  $('#label-load-stock')?.addEventListener('click', loadLabelStock);
-  $('#labels-export')?.addEventListener('click', () => {
-    window.location.href = '/api/labels.csv';
-    $('#label-msg').textContent = 'The file has been downloaded.';
-  });
+  if (!select) return;
+  if (!select.options.length) {
+    select.innerHTML = Object.keys(PAPER_SIZES)
+      .map((k) => `<option value="${k}">${k}</option>`)
+      .join('');
+    select.value = 'A4';
+    select.addEventListener('change', () => {
+      const size = PAPER_SIZES[select.value];
+      if (size) {
+        $('#lbl-paper-w').value = size[0];
+        $('#lbl-paper-h').value = size[1];
+      }
+      paintLabelFit();
+    });
+    $('#lbl-paper-w')?.addEventListener('input', () => (select.value = 'Custom'));
+    $('#lbl-paper-h')?.addEventListener('input', () => (select.value = 'Custom'));
+  }
+  renderLabelFields();
+  paintLabelFit();
 }
 
 function labelConfig() {
@@ -1523,6 +1841,7 @@ function labelConfig() {
   const w = Math.max(0.5, num('#lbl-w', 2));
   const h = Math.max(0.5, num('#lbl-h', 2));
   const rotate = !!$('#lbl-rotate')?.checked;
+  const business = !!$('#lbl-business')?.checked;
   return {
     wmm: (rotate ? h : w) * 25.4,
     hmm: (rotate ? w : h) * 25.4,
@@ -1533,6 +1852,10 @@ function labelConfig() {
     cols: Math.max(0, Math.round(num('#lbl-cols', 0))),
     font: Math.min(3, Math.max(0.5, num('#lbl-font', 1))),
     barcode: !!$('#lbl-barcode')?.checked,
+    business,
+    businessName: String(
+      state.settings.label_business_name || state.settings.business_name || state.tenant?.name || ''
+    ).trim(),
   };
 }
 
@@ -1541,6 +1864,13 @@ function labelLayout() {
   const cols = cfg.cols || Math.max(1, Math.floor((cfg.pw - 2 * cfg.margin + cfg.gap) / (cfg.wmm + cfg.gap)));
   const rows = Math.max(1, Math.floor((cfg.ph - 2 * cfg.margin + cfg.gap) / (cfg.hmm + cfg.gap)));
   return { ...cfg, cols, rows, perPage: cols * rows };
+}
+
+function paintLabelFit() {
+  const el = $('#lbl-fit');
+  if (!el) return;
+  const cfg = labelLayout();
+  el.textContent = `${cfg.cols} across and ${cfg.rows} down fit on this paper (${cfg.perPage} labels per page).`;
 }
 
 function labelFieldDefs() {
@@ -1554,6 +1884,7 @@ function labelFieldDefs() {
     { key: 'marked_price', label: 'Marked price', def: true },
     { key: 'cost_code', label: 'Cost code' },
     { key: 'sku_code', label: 'SKU code and barcode', def: true },
+    { key: 'stock_number', label: 'Stock number' },
   ];
   for (const f of state.fields) {
     if (f.show_on_label || f.app_key === 'labels') base.push({ key: 'custom:' + f.field_key, label: f.label, custom: f.field_key });
@@ -1564,34 +1895,38 @@ function labelFieldDefs() {
 function renderLabelFields() {
   const wrap = $('#label-fields');
   if (!wrap) return;
-  const defs = labelFieldDefs();
-  wrap.innerHTML = defs
+  wrap.innerHTML = labelFieldDefs()
     .map((f) => {
-      if (state.labelShow[f.key] === undefined) state.labelShow[f.key] = !!f.def;
-      return `<label class="check"><input type="checkbox" data-key="${esc(f.key)}" ${state.labelShow[f.key] ? 'checked' : ''}/> ${esc(f.label)}</label>`;
+      if (state.showLabelFields[f.key] === undefined) state.showLabelFields[f.key] = !!f.def;
+      return `<label class="check"><input type="checkbox" data-key="${esc(f.key)}" ${state.showLabelFields[f.key] ? 'checked' : ''}/> ${esc(f.label)}</label>`;
     })
     .join('');
   $$('#label-fields input').forEach((el) =>
     el.addEventListener('change', () => {
-      state.labelShow[el.dataset.key] = el.checked;
-      updateLabelPreview();
+      state.showLabelFields[el.dataset.key] = el.checked;
     })
   );
 }
 
-function expandedLabels() {
+function currentLabelRows() {
+  if (state.labelTab === 'bulk') return state.bulkRows;
+  if (state.labelTab === 'import') return state.importRows;
+  return state.labelCart;
+}
+
+function expandedLabels(rows) {
   const out = [];
-  for (const row of state.labelRows) {
-    const copies = Math.min(60, Math.max(0, Math.round(Number(row.copies) || 1)));
+  for (const row of rows || currentLabelRows()) {
+    const copies = Math.min(200, Math.max(0, Math.round(Number(row.copies ?? 1))));
     for (let i = 0; i < copies; i++) out.push(row);
-    if (out.length > 1500) break;
+    if (out.length > 2000) break;
   }
   return out;
 }
 
 function labelHtml(row, cfg) {
-  const show = state.labelShow;
-  const meta = ['item_type', 'material', 'size', 'brand', 'country_of_origin']
+  const show = state.showLabelFields;
+  const meta = ['item_type', 'material', 'size', 'brand', 'country_of_origin', 'stock_number']
     .filter((k) => show[k] && row[k])
     .map((k) => esc(row[k]))
     .join(' · ');
@@ -1607,6 +1942,7 @@ function labelHtml(row, cfg) {
   const bar = cfg.barcode && row.sku_code ? barcodeSvg(row.sku_code) : '';
   return `<div class="label">
     <div class="l-top">
+      ${cfg.business && cfg.businessName ? `<div class="l-business">${esc(cfg.businessName)}</div>` : ''}
       ${show.custom_name && row.custom_name ? `<div class="l-name">${esc(row.custom_name)}</div>` : ''}
       ${meta ? `<div class="l-meta">${meta}</div>` : ''}
       ${show.cost_code && row.cost_code ? `<div class="l-meta">Cost ${esc(row.cost_code)}</div>` : ''}
@@ -1619,56 +1955,84 @@ function labelHtml(row, cfg) {
   </div>`;
 }
 
-function sheetHtml() {
+function sheetHtml(rows) {
   const cfg = labelLayout();
-  const labels = expandedLabels();
+  const labels = expandedLabels(rows);
   const gapCols = `repeat(${cfg.cols}, ${cfg.wmm}mm)`;
-  return `<div class="sheet" style="width:${cfg.pw}mm;min-height:${cfg.ph}mm;padding:${cfg.margin}mm;grid-template-columns:${gapCols};grid-auto-rows:${cfg.hmm}mm;column-gap:${cfg.gap}mm;row-gap:${cfg.gap}mm;font-size:${(8.5 * cfg.font).toFixed(1)}pt">
+  return `<div class="sheet" style="width:${cfg.pw}mm;min-height:${cfg.ph}mm;padding:${cfg.margin}mm;grid-template-columns:${gapCols};grid-auto-rows:${cfg.hmm}mm;column-gap:${cfg.gap}mm;row-gap:${cfg.gap}mm;font-size:${(8.5 * cfg.font).toFixed(1)}pt" data-pw="${cfg.pw}" data-ph="${cfg.ph}">
     ${labels.map((r) => labelHtml(r, cfg)).join('')}
   </div>`;
 }
 
-function renderLabelsDetail() {
-  $('#detail').innerHTML = `
-    <div class="panel detail-panel">
-      <div class="row between"><h3>Sheet preview</h3><span class="muted small" id="lbl-pages"></span></div>
-      <div id="sheet-holder"><p class="empty-tip">Load a CSV or the stock list to see the sheet.</p></div>
-      <div class="row" style="margin-top:10px">
-        <button id="label-print" class="primary">Print sheet</button>
-      </div>
-      <p class="muted small" id="lbl-preview-note"></p>
-    </div>`;
-  $('#label-print')?.addEventListener('click', printLabels);
-  initLabelControls();
-  updateLabelPreview();
-}
-
-function updateLabelPreview() {
-  const holder = $('#sheet-holder');
-  if (!holder) return;
+function renderLabelPreview() {
+  const d = $('#detail');
+  if (!d) return;
   initLabelControls();
   const cfg = labelLayout();
   const total = expandedLabels().length;
-  $('#lbl-fit').textContent = `${cfg.cols} across and ${cfg.rows} down fit on this paper (${cfg.perPage} labels per page).`;
   $('#label-count').textContent = total + (total === 1 ? ' label' : ' labels');
-  if (!total) {
-    holder.innerHTML = '<p class="empty-tip">Load a CSV or the stock list to see the sheet.</p>';
-    $('#lbl-pages').textContent = '';
-    return;
-  }
-  holder.innerHTML = `<div class="sheet-scale" id="sheet-scale">${sheetHtml()}</div>`;
-  const pages = Math.ceil(total / cfg.perPage);
-  $('#lbl-pages').textContent = pages + ' page(s)';
+  paintLabelFit();
+  const pages = total ? Math.ceil(total / cfg.perPage) : 0;
+  d.innerHTML = `<div class="panel detail-panel">
+    <div class="row between"><h3>Print preview</h3><span class="muted small">${total ? pages + ' page(s)' : ''}</span></div>
+    <p class="muted small">The preview shows one page. Open it in the browser to zoom and check it.</p>
+    <div id="sheet-holder">${
+      total ? '<div class="sheet-scale" id="sheet-scale">' + sheetHtml() + '</div>' : '<p class="empty-tip">Add labels to see the sheet.</p>'
+    }</div>
+    <div class="row" style="margin-top:10px">
+      <button id="detail-print" class="primary">Print sheet</button>
+      <button id="detail-open" class="ghost">Open preview</button>
+    </div>
+  </div>`;
   const scaleEl = $('#sheet-scale');
-  const box = holder.clientWidth || 340;
-  const pxW = cfg.pw * 3.7795;
-  const scale = Math.min(1, box / pxW);
-  scaleEl.style.transform = 'scale(' + scale + ')';
-  scaleEl.style.height = cfg.ph * 3.7795 * scale + 'px';
+  const holder = $('#sheet-holder');
+  if (scaleEl && holder) {
+    const box = holder.clientWidth || 340;
+    const pxW = cfg.pw * 3.7795;
+    const scale = Math.min(1, box / pxW);
+    scaleEl.style.transform = 'scale(' + scale + ')';
+    scaleEl.style.height = cfg.ph * 3.7795 * scale + 'px';
+  }
+  $('#detail-print')?.addEventListener('click', printLabels);
+  $('#detail-open')?.addEventListener('click', openPreviewWindow);
+}
+
+function sheetPrintCss() {
+  const cfg = labelLayout();
+  return `@page { size: ${cfg.pw}mm ${cfg.ph}mm; margin: 0; }
+  body { margin: 0; background: #e9ebee; font: ${(8.5 * cfg.font).toFixed(1)}pt system-ui, sans-serif; }
+  .sheet { background: #fff; display: grid; align-content: start; justify-content: start; margin: 0 auto; }
+  .label { display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; padding: 1.6mm; color: #000; border: 1px dashed #cfd4db; }
+  .l-name { font-weight: 700; line-height: 1.1; }
+  .l-meta { font-size: 0.82em; line-height: 1.15; }
+  .l-bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 1mm; }
+  .l-price { font-weight: 700; }
+  .l-code { font-size: 0.8em; letter-spacing: 0.06em; font-family: ui-monospace, Consolas, monospace; }
+  .l-business { font-size: 0.72em; letter-spacing: 0.08em; text-transform: uppercase; color: #333; }
+  .l-custom { font-size: 0.8em; }
+  .label svg { display: block; width: 100%; height: auto; }
+  .bar { display: flex; gap: 8px; padding: 8px; background: #fff; border-bottom: 1px solid #ccc; }
+  @media print { .bar { display: none; } body { background: #fff; } .label { border: none; } }`;
+}
+
+function openPreviewWindow() {
+  if (!expandedLabels().length) return toast('Add labels first.', true);
+  const win = window.open('', '_blank');
+  if (!win) return toast('The browser blocked the preview window.', true);
+  win.document.write(
+    '<!doctype html><meta charset="utf-8"><title>Label preview</title><style>' +
+      sheetPrintCss() +
+      '</style><div class="bar"><button onclick="window.print()">Print</button><span>' +
+      expandedLabels().length +
+      ' label(s)</span></div>' +
+      sheetHtml() +
+      '<script>setTimeout(()=>{},0)<\/script></div>'
+  );
+  win.document.close();
 }
 
 function printLabels() {
-  if (!expandedLabels().length) return toast('Load label data first.', true);
+  if (!expandedLabels().length) return toast('Add labels first.', true);
   const cfg = labelLayout();
   $('#page-style').textContent = `@page { size: ${cfg.pw}mm ${cfg.ph}mm; margin: 0; }`;
   $('#print-root').innerHTML = sheetHtml();
@@ -1682,24 +2046,196 @@ function printLabels() {
   setTimeout(() => window.print(), 50);
 }
 
-async function loadLabelStock() {
+function renderLabelCart() {
+  const tbody = $('#lbl-cart');
+  if (!tbody) return;
+  tbody.innerHTML = state.labelCart.length
+    ? state.labelCart
+        .map(
+          (row, i) => `<tr>
+        <td class="mono small">${esc(row.sku_code || '—')}</td>
+        <td>${esc(row.custom_name)}${row.brand ? ' · ' + esc(row.brand) : ''}${row.not_in_stock ? ' <span class="chip">not in stock</span>' : ''}</td>
+        <td>${esc(row.size || '')}</td>
+        <td class="num">${esc(row.marked_price || '')}</td>
+        <td class="num"><input class="copies" type="number" min="0" step="1" value="${Number(row.copies) || 1}" data-i="${i}" /></td>
+        <td class="num"><button class="ghost danger-text lbl-remove" data-i="${i}">Remove</button></td>
+      </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="6" class="muted">Search an item above and add it to this print.</td></tr>';
+  $$('#lbl-cart .copies').forEach((el) =>
+    el.addEventListener('change', () => {
+      state.labelCart[Number(el.dataset.i)].copies = Math.max(0, Math.round(Number(el.value) || 0));
+      renderLabelCart();
+    })
+  );
+  $$('#lbl-cart .lbl-remove').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.labelCart.splice(Number(b.dataset.i), 1);
+      renderLabelCart();
+      renderLabelPreview();
+    })
+  );
+  const count = expandedLabels(state.labelCart).length;
+  $('#lbl-cart-count').textContent = count ? count + ' label(s) ready' : 'No label yet.';
+  $('#lbl-msg').textContent = '';
+}
+
+function addToCart(row) {
+  const exists = state.labelCart.find((r) => r.sku_code && r.sku_code === row.sku_code);
+  if (exists) {
+    exists.copies = Number(exists.copies || 1) + 1;
+  } else {
+    state.labelCart.push({
+      sku_code: row.code || row.sku_code || '',
+      custom_name: row.custom_name || '',
+      item_type: row.item_type || '',
+      brand: row.brand || '',
+      material: row.material || '',
+      size: row.size || '',
+      country_of_origin: row.origin || row.country_of_origin || '',
+      marked_price: row.marked_price !== undefined ? plain(row.marked_price) : '',
+      cost_code: row.cost_code || '',
+      stock_number: row.stock_number || '',
+      custom: row.custom || {},
+      copies: 1,
+    });
+  }
+  renderLabelCart();
+  renderLabelPreview();
+}
+
+async function newLabelItem() {
+  const typeOptions = state.types.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+  const customFields = state.fields
+    .filter((f) => f.app_key === 'inventory' || f.app_key === 'labels')
+    .map((f) => `<label>${esc(f.label)}${f.required ? ' *' : ''}<input data-custom="${esc(f.field_key)}" /></label>`)
+    .join('');
+  const values = await openAsk({
+    title: 'New label item',
+    html: `<p class="muted small">Make a label for an item that is not in the inventory.</p>
+      <div class="grid2">
+        <label>Item type <select data-field="item_type_id">${typeOptions}</select></label>
+        <label>Name * <input data-field="custom_name" /></label>
+        <label>Size <input data-field="size" placeholder="32" /></label>
+        <label>Marked price (Rs.) <input data-field="marked_price" inputmode="decimal" /></label>
+        <label>Cost (Rs.) <input data-field="cost" inputmode="decimal" /></label>
+        <label>Pieces <input data-field="qty" type="number" min="0" value="1" /></label>
+      </div>
+      ${customFields ? '<div class="grid2">' + customFields + '</div>' : ''}
+      <label class="check"><input type="checkbox" data-field="add_stock" checked /> Add this item to the inventory</label>
+      <label class="check"><input type="checkbox" data-field="copies" value="1" /> Start with 1 label on this print</label>`,
+    okText: 'Make the label',
+    validate: (v) => (String(v.custom_name || '').trim() ? '' : 'The item needs a name.'),
+  });
+  if (!values) return;
+  const custom = {};
+  $$('#ask-body [data-custom]').forEach((el) => {
+    custom[el.dataset.custom] = el.value;
+  });
   try {
-    const rows = await api('/labels/rows');
-    state.labelRows = rows;
-    if (!rows.length) $('#label-msg').textContent = 'There is no stock yet.';
-    else $('#label-msg').textContent = 'Loaded ' + rows.length + ' item(s) from stock. Copies follow the stock on hand.';
-    renderLabelFields();
-    updateLabelPreview();
+    const row = {
+      sku_code: '',
+      custom_name: String(values.custom_name).trim(),
+      item_type: state.types.find((t) => t.id === values.item_type_id)?.name || '',
+      size: String(values.size || '').trim(),
+      marked_price: values.marked_price ? plain(moneyToCents(values.marked_price)) : '',
+      cost_code: '',
+      custom,
+      copies: values.copies ? 1 : 0,
+      not_in_stock: !values.add_stock,
+    };
+    if (values.add_stock) {
+      const sizes = row.size ? [{ size: row.size, qty: Math.max(1, Math.round(Number(values.qty) || 1)) }] : [];
+      if (!sizes.length) return toast('A size is needed to add the item to stock.', true);
+      const res = await api('/products', {
+        body: {
+          item_type_id: values.item_type_id,
+          custom_name: row.custom_name,
+          cost: values.cost,
+          marked_price: values.marked_price,
+          custom,
+          sizes,
+        },
+      });
+      row.sku_code = res.skus[0].code;
+      row.stock_number = res.stock_number;
+      row.cost_code = '';
+      await loadStock();
+    }
+    state.labelCart.push(row);
+    renderLabelCart();
+    renderLabelPreview();
+    toast('Label added.');
   } catch (err) {
-    $('#label-msg').textContent = err.message;
+    toast(err.message, true);
   }
 }
 
-async function loadLabelCsv(e) {
+function showLabelTab(tab) {
+  state.labelTab = tab;
+  $$('#label-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.lbl === tab));
+  ['custom', 'bulk', 'import'].forEach((key) => $('#tab-lbl-' + key)?.classList.toggle('hidden', key !== tab));
+  initLabelControls();
+  renderLabelPreview();
+  if (tab === 'custom') renderLabelCart();
+  if (tab === 'bulk') loadStocks();
+}
+
+$$('#label-tabs .tab').forEach((b) => b.addEventListener('click', () => showLabelTab(b.dataset.lbl)));
+
+$('#label-settings-btn')?.addEventListener('click', () => {
+  initLabelControls();
+  paintLabelFit();
+  $('#label-settings-dialog').showModal();
+});
+$('#lbl-settings-apply')?.addEventListener('click', () => {
+  paintLabelFit();
+  renderLabelPreview();
+  $('#label-settings-dialog').close();
+  toast('Settings applied.');
+});
+['#lbl-w', '#lbl-h', '#lbl-margin', '#lbl-gap', '#lbl-cols', '#lbl-font'].forEach((sel) =>
+  $(sel)?.addEventListener('input', paintLabelFit)
+);
+
+$('#lbl-preview')?.addEventListener('click', renderLabelPreview);
+$('#lbl-open')?.addEventListener('click', openPreviewWindow);
+$('#lbl-print')?.addEventListener('click', printLabels);
+$('#lbl-new-item')?.addEventListener('click', newLabelItem);
+
+attachScanSearch($('#lbl-search'), $('#lbl-results'), (row) => addToCart(row));
+
+$('#bulk-all')?.addEventListener('click', () => {
+  state.stocks.forEach((s) => state.bulkSelected.add(s.id));
+  renderStockPickers();
+});
+$('#bulk-none')?.addEventListener('click', () => {
+  state.bulkSelected.clear();
+  renderStockPickers();
+});
+
+$('#bulk-load')?.addEventListener('click', async () => {
+  const ids = [...state.bulkSelected];
+  if (!ids.length) return toast('Tick at least one stock.', true);
+  try {
+    const rows = await api('/labels/rows?stock_id=' + ids.join(','));
+    const per = Math.max(0, Number($('#bulk-copies')?.value) || 1);
+    state.bulkRows = rows.map((r) => ({ ...r, copies: r.copies * per }));
+    $('#bulk-msg').textContent = state.bulkRows.length + ' line(s) from ' + ids.length + ' stock(s).';
+    renderLabelPreview();
+  } catch (err) {
+    $('#bulk-msg').textContent = err.message;
+  }
+});
+$('#bulk-preview')?.addEventListener('click', renderLabelPreview);
+$('#bulk-open')?.addEventListener('click', openPreviewWindow);
+$('#bulk-print')?.addEventListener('click', printLabels);
+
+$('#label-file')?.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  const text = await file.text();
-  const table = parseCsv(text);
+  const table = parseCsv(await file.text());
   if (table.length < 2) {
     $('#label-msg').textContent = 'The CSV needs a header row and at least one row of data.';
     return;
@@ -1716,10 +2252,11 @@ async function loadLabelCsv(e) {
     country_of_origin: find('country_of_origin', 'origin'),
     marked_price: find('marked_price', 'price'),
     cost_code: find('cost_code', 'cost'),
+    stock_number: find('stock_number'),
     copies: find('copies', 'quantity', 'qty'),
   };
   const customDefs = state.fields.filter((f) => f.show_on_label || f.app_key === 'labels');
-  state.labelRows = table.slice(1).map((cells) => {
+  state.importRows = table.slice(1).map((cells) => {
     const row = { custom: {} };
     for (const [key, i] of Object.entries(idx)) {
       if (i >= 0) row[key] = String(cells[i] ?? '').trim();
@@ -1731,10 +2268,26 @@ async function loadLabelCsv(e) {
     row.copies = Math.max(1, Math.round(Number(row.copies) || 1));
     return row;
   });
-  $('#label-msg').textContent = 'Loaded ' + state.labelRows.length + ' row(s) from ' + file.name + '.';
-  renderLabelFields();
-  updateLabelPreview();
-}
+  $('#label-msg').textContent = 'Loaded ' + state.importRows.length + ' row(s) from ' + file.name + '.';
+  $('#lbl-import-count').textContent = state.importRows.length + ' row(s)';
+  renderLabelPreview();
+});
+$('#lbl-import-preview')?.addEventListener('click', renderLabelPreview);
+$('#lbl-import-open')?.addEventListener('click', openPreviewWindow);
+$('#lbl-import-print')?.addEventListener('click', printLabels);
+$('#lbl-template')?.addEventListener('click', () => {
+  const header = ['sku_code', 'custom_name', 'item_type', 'material', 'size', 'country_of_origin', 'marked_price', 'cost_code', 'copies'];
+  const sample = [
+    ['', 'Slim fit chino', 'Trousers', 'Cotton', '32', 'Sri Lanka', '2500.00', '', '2'],
+  ];
+  const csv = '\uFEFF' + [header.join(','), ...sample.map((r) => r.join(','))].join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'label-import-template.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+});
 
 function parseCsv(text) {
   const rows = [];
@@ -1786,7 +2339,6 @@ function barcodeSvg(value) {
   let bits = CODE39['*'];
   for (const ch of clean) bits += '0' + (CODE39[ch] || CODE39['-']);
   bits += '0' + CODE39['*'];
-  let x = 0;
   const rects = [];
   let runStart = -1;
   for (let i = 0; i <= bits.length; i++) {
@@ -1796,99 +2348,221 @@ function barcodeSvg(value) {
       runStart = -1;
     }
   }
-  x = bits.length;
-  return `<svg viewBox="0 0 ${x} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" fill="#000" role="img" aria-label="barcode">${rects.join('')}</svg>`;
+  return `<svg viewBox="0 0 ${bits.length} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" fill="#000" role="img" aria-label="barcode">${rects.join('')}</svg>`;
 }
 
 /* ------------------------------- reports --------------------------------- */
 
-function renderReportsDetail() {
-  $('#detail').innerHTML = `
-    <div class="panel detail-panel">
-      <h3>Day at a glance</h3>
-      <p class="muted small">Pick a date in the middle column and press Run. The numbers come from closed bills on this PC.</p>
-      <div class="totals" id="rep-totals">
-        <div><span class="muted">Sales</span><strong id="rep-total">0.00</strong></div>
-        <div><span class="muted">Pieces</span><strong id="rep-pieces">0</strong></div>
-        <div><span class="muted">Bills</span><strong id="rep-bills">0</strong></div>
-      </div>
-    </div>
-    <div class="panel detail-panel">
-      <h3>Approval codes</h3>
-      <p class="muted small">The 6-digit code comes from an authenticator app.</p>
-      <button id="totp-show" class="ghost">Show my secret</button>
-      <p id="totp-out" class="mono small"></p>
-    </div>`;
-  $('#totp-show')?.addEventListener('click', showTotp);
+function reportCard(label, value, note) {
+  return `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>${
+    note ? `<div class="muted small">${esc(note)}</div>` : ''
+  }</div>`;
 }
 
 async function runReport() {
   try {
     const date = $('#report-date').value || new Date().toISOString().slice(0, 10);
     const r = await api('/reports/day?date=' + date);
-    $('#report-cards').innerHTML = [
-      ['Total sales', money(r.total)],
-      ['Cash', money(r.cash)],
-      ['Card', money(r.card)],
-      ['Bills', String(r.bills)],
-      ['Pieces sold', String(r.pieces)],
-      ['Discounts given', money(r.discounts)],
-      ['Vouchers issued', money(r.vouchers_issued)],
-    ]
-      .map(([label, value]) => `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`)
-      .join('');
-    if ($('#rep-total')) {
-      $('#rep-total').textContent = money(r.total);
-      $('#rep-pieces').textContent = r.pieces;
-      $('#rep-bills').textContent = r.bills;
-    }
+    $('#report-day-pill').textContent = date;
+    const cards = [
+      reportCard('Total sales', money(r.total)),
+      reportCard('Bills', String(r.bills)),
+      reportCard('Pieces sold', String(r.pieces)),
+      reportCard('Cash', money(r.cash)),
+    ];
+    if (r.card > 0) cards.push(reportCard('Card sales', money(r.card)));
+    if (r.vouchers_count > 0) cards.push(reportCard('Vouchers issued', money(r.vouchers_issued), r.vouchers_count + ' voucher(s)'));
+    if (r.returns_count > 0) cards.push(reportCard('Returns', money(r.returns_value), r.returns_count + ' return(s)'));
+    if (r.discounts > 0) cards.push(reportCard('Discounts given', money(r.discounts)));
+    $('#report-cards').innerHTML = cards.join('');
     $('#report-types').innerHTML = r.by_type.length
-      ? r.by_type.map((t) => `<tr><td>${esc(t.item_type)}</td><td class="num">${t.pieces}</td><td class="num">${plain(t.revenue)}</td></tr>`).join('')
-      : '<tr><td colspan="3" class="muted">No sales on this day.</td></tr>';
-    const audit = await api('/reports/audit').catch(() => []);
-    $('#audit-table').innerHTML = audit.length
-      ? audit
-          .map(
-            (a) => `<tr><td>${esc((a.at || '').replace('T', ' ').slice(0, 16))}</td><td>${esc(a.user_name || '—')}</td><td>${esc(a.action)}</td><td class="muted small">${esc(a.detail || '')}</td></tr>`
-          )
+      ? r.by_type
+          .map((t) => `<tr><td>${esc(t.item_type)}</td><td class="num">${t.pieces}</td><td class="num">${plain(t.revenue)}</td></tr>`)
           .join('')
-      : '<tr><td colspan="4" class="muted">Nothing yet.</td></tr>';
+      : '<tr><td colspan="3" class="muted">No sales on this day.</td></tr>';
+    $('#report-msg').textContent = '';
   } catch (err) {
-    toast(err.message, true);
+    $('#report-msg').textContent = err.message;
   }
 }
+
+function customReportHtml(report) {
+  if (!report) return '<p class="empty-tip">Pick a report and press Run.</p>';
+  const moneyCols = new Set(report.columns.filter((c) => c.align === 'money').map((c) => c.key));
+  const cell = (row, col) => {
+    const value = row[col.key];
+    if (value === null || value === undefined || value === '') return '—';
+    if (col.align === 'money') return plain(Number(value));
+    return esc(value);
+  };
+  const totals = {};
+  for (const col of report.columns) {
+    if (col.align !== 'money' && col.align !== 'num') continue;
+    totals[col.key] = report.rows.reduce((s, r) => s + Number(r[col.key] || 0), 0);
+  }
+  const totalRow = Object.keys(totals).length
+    ? `<tfoot><tr>${report.columns
+        .map((c, i) => {
+          if (i === 0) return '<th>Total</th>';
+          if (totals[c.key] === undefined) return '<th></th>';
+          return `<th class="${c.align === 'money' || c.align === 'num' ? 'num' : ''}">${
+            c.align === 'money' ? plain(totals[c.key]) : totals[c.key]
+          }</th>`;
+        })
+        .join('')}</tr></tfoot>`
+    : '';
+  return `<div class="report-sheet">
+    <h2>${esc(report.title)}</h2>
+    <div class="sheet-meta">${esc(state.settings.business_name || state.tenant?.name || '')} · ${esc(report.from)} to ${esc(report.to)} · ${report.rows.length} row(s)</div>
+    <p class="muted small">${esc(report.note || '')}</p>
+    <table class="list">
+      <thead><tr>${report.columns
+        .map((c) => `<th class="${c.align === 'num' || c.align === 'money' ? 'num' : ''}">${esc(c.label)}</th>`)
+        .join('')}</tr></thead>
+      <tbody>${
+        report.rows.length
+          ? report.rows
+              .map(
+                (row) =>
+                  `<tr>${report.columns
+                    .map((c) => `<td class="${c.align === 'num' || c.align === 'money' ? 'num' : ''} ${c.align === 'mono' ? 'mono' : ''}">${cell(row, c)}</td>`)
+                    .join('')}</tr>`
+              )
+              .join('')
+          : `<tr><td colspan="${report.columns.length}" class="muted">No rows for this date range.</td></tr>`
+      }</tbody>
+      ${totalRow}
+    </table>
+  </div>`;
+}
+
+async function runCustomReport() {
+  try {
+    const from = $('#custom-from').value || new Date().toISOString().slice(0, 10);
+    const to = $('#custom-to').value || from;
+    const kind = $('#custom-kind').value;
+    const report = await api(
+      '/reports/custom?kind=' + encodeURIComponent(kind) + '&from=' + from + '&to=' + to
+    );
+    state.customReport = report;
+    $('#custom-out').innerHTML = customReportHtml(report);
+    $('#custom-msg').textContent = '';
+  } catch (err) {
+    $('#custom-msg').textContent = err.message;
+  }
+}
+
+function printCustomReport() {
+  if (!state.customReport) return toast('Run a report first.', true);
+  $('#page-style').textContent = '@page { size: A4; margin: 12mm; }';
+  $('#print-root').innerHTML = customReportHtml(state.customReport);
+  document.body.classList.add('printing');
+  const done = () => {
+    document.body.classList.remove('printing');
+    $('#print-root').innerHTML = '';
+    window.removeEventListener('afterprint', done);
+  };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+
+async function loadAudit() {
+  try {
+    const params = new URLSearchParams();
+    const action = $('#audit-action')?.value || '';
+    const from = $('#audit-from')?.value || '';
+    const to = $('#audit-to')?.value || '';
+    if (action) params.set('action', action);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const data = await api('/reports/audit?' + params.toString());
+    const select = $('#audit-action');
+    if (select && select.dataset.filled !== '1') {
+      select.innerHTML =
+        '<option value="">All actions</option>' +
+        data.actions.map((a) => `<option value="${esc(a.action)}">${esc(a.action)} (${a.n})</option>`).join('');
+      select.dataset.filled = '1';
+    }
+    $('#audit-table').innerHTML = data.rows.length
+      ? data.rows
+          .map(
+            (a) => `<tr>
+        <td class="small">${esc((a.at || '').replace('T', ' ').slice(0, 16))}</td>
+        <td>${esc(a.user_name || '—')}</td>
+        <td>${esc(a.action)}</td>
+        <td class="muted small">${esc(a.detail || '')}</td>
+      </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="4" class="muted">Nothing for these filters.</td></tr>';
+    $('#audit-msg').textContent = data.rows.length + ' row(s)';
+  } catch (err) {
+    $('#audit-msg').textContent = err.message;
+  }
+}
+
+function showReportTab(tab) {
+  state.reportTab = tab;
+  $$('#report-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.rep === tab));
+  ['overview', 'custom', 'audit'].forEach((key) => $('#tab-rep-' + key)?.classList.toggle('hidden', key !== tab));
+  if (tab === 'overview') runReport();
+  if (tab === 'custom') {
+    if (!$('#custom-from').value) $('#custom-from').value = new Date().toISOString().slice(0, 10);
+    if (!$('#custom-to').value) $('#custom-to').value = new Date().toISOString().slice(0, 10);
+    runCustomReport();
+  }
+  if (tab === 'audit') loadAudit();
+}
+
+$$('#report-tabs .tab').forEach((b) => b.addEventListener('click', () => showReportTab(b.dataset.rep)));
 $('#report-run')?.addEventListener('click', runReport);
-$('#audit-refresh')?.addEventListener('click', runReport);
+$('#custom-run')?.addEventListener('click', runCustomReport);
+$('#custom-print')?.addEventListener('click', printCustomReport);
+$('#audit-refresh')?.addEventListener('click', loadAudit);
+$('#audit-run')?.addEventListener('click', loadAudit);
 
 /* -------------------------------- admin ---------------------------------- */
 
-function renderAdminDetail() {
-  $('#detail').innerHTML = `
-    <div class="panel detail-panel">
-      <h3>Approval codes</h3>
-      <p class="muted small">Show your secret once, add it to a free authenticator app, then type the 6-digit code when the shop asks for approval.</p>
-      <button id="totp-show" class="ghost">Show my secret</button>
-      <p id="totp-out" class="mono small"></p>
-    </div>
-    <div class="panel detail-panel">
-      <h3>This shop</h3>
-      <div class="totals">
-        <div><span class="muted">Business</span><strong>${esc(state.tenant?.name || '')}</strong></div>
-        <div><span class="muted">Tenant code</span><strong class="mono">${esc(state.tenant?.code || '')}</strong></div>
-        <div><span class="muted">Apps</span><strong>${esc((state.apps || []).join(', '))}</strong></div>
-      </div>
-    </div>`;
-  $('#totp-show')?.addEventListener('click', showTotp);
+const SETTING_FIELDS = [
+  'business_name',
+  'phone',
+  'address',
+  'default_discount',
+  'marked_multiplier',
+  'exchange_days',
+  'low_stock',
+  'loyalty_pct',
+  'loyalty_min',
+  'receipt_footer',
+  'tax_note',
+  'label_business_name',
+  'cost_cipher',
+];
+
+function setSettingsLock(locked) {
+  state.settingsLocked = locked;
+  const form = $('#settings-form');
+  if (!form) return;
+  form.classList.toggle('locked', locked);
+  SETTING_FIELDS.forEach((key) => {
+    const el = form.elements[key];
+    if (!el) return;
+    if (el.tagName === 'SELECT') el.disabled = locked;
+    else el.readOnly = locked;
+  });
+  $('#settings-edit').classList.toggle('hidden', !locked);
+  $('#settings-save').classList.toggle('hidden', locked);
+  $('#settings-cancel').classList.toggle('hidden', locked);
 }
 
-async function showTotp() {
-  try {
-    const data = await api('/users/me/totp');
-    $('#totp-out').textContent = 'Secret: ' + data.secret + '  —  ' + data.uri;
-    toast('Add the secret to your authenticator app.');
-  } catch (err) {
-    toast(err.message, true);
-  }
+function fillSettingsForm(settings) {
+  const form = $('#settings-form');
+  if (!form) return;
+  SETTING_FIELDS.forEach((key) => {
+    if (form.elements[key]) form.elements[key].value = settings[key] ?? '';
+  });
+  $('#cipher-input').type = 'password';
+  $('#cipher-eye').textContent = 'View';
 }
 
 async function loadAdmin() {
@@ -1897,52 +2571,211 @@ async function loadAdmin() {
   try {
     const [settings, users] = await Promise.all([api('/settings'), api('/users')]);
     state.users = users;
-    const form = $('#settings-form');
-    for (const key of ['business_name', 'address', 'phone', 'default_discount', 'loyalty_pct', 'loyalty_min', 'exchange_days', 'receipt_footer', 'cost_cipher']) {
-      if (form.elements[key]) form.elements[key].value = settings[key] ?? '';
-    }
-    $('#users-table tbody').innerHTML = users
-      .map(
-        (u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td><td>${u.has_totp ? 'yes' : 'no'}</td>
-        <td class="num"><button class="ghost pin-btn" data-id="${u.id}" data-name="${esc(u.name)}">Set PIN</button></td></tr>`
-      )
-      .join('');
-    $$('.pin-btn').forEach((b) =>
-      b.addEventListener('click', async () => {
-        const values = await openAsk({
-          title: 'New PIN',
-          html: `<p class="muted small">${esc(b.dataset.name)}</p><label>New PIN<input data-field="pin" type="password" inputmode="numeric" /></label>`,
-          okText: 'Set PIN',
-          validate: (v) => (String(v.pin || '').trim().length < 4 ? 'The PIN needs 4 or more digits.' : ''),
-        });
-        if (!values) return;
-        try {
-          await api('/users/' + b.dataset.id + '/pin', { body: { pin: String(values.pin).trim() } });
-          toast('PIN changed.');
-        } catch (err) {
-          toast(err.message, true);
-        }
-      })
-    );
-    $('#types-list').innerHTML = state.types
-      .map((t) => `<div class="type-chip"><span>${esc(t.name)}</span><span class="muted">${esc(t.sizes.join(' '))}${t.exchangeable ? '' : ' · no exchange'}</span></div>`)
-      .join('');
+    fillSettingsForm(settings);
+    setSettingsLock(true);
+    renderUsers(users);
+    renderApprovers(users);
+    renderTypes();
   } catch (err) {
     console.error(err);
   }
 }
 
-$('#settings-form')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const data = new FormData(e.target);
+function renderUsers(users) {
+  const tbody = $('#users-table');
+  if (!tbody) return;
+  tbody.innerHTML = users
+    .map(
+      (u) => `<tr>
+      <td class="mono">${esc(u.username)}</td>
+      <td>${esc(u.name)}</td>
+      <td>${esc(u.role)}</td>
+      <td>${u.has_totp ? 'yes' : u.role === 'cashier' ? 'uses a code' : 'no'}</td>
+      <td class="num">${
+        u.id === state.me?.id
+          ? `<button class="ghost user-pass" data-id="${u.id}" data-name="${esc(u.name)}">Change password</button>`
+          : '<span class="muted small">Super admin only</span>'
+      }</td>
+    </tr>`
+    )
+    .join('');
+  $$('.user-pass').forEach((b) =>
+    b.addEventListener('click', () => changePassword(b.dataset.name, b.dataset.id))
+  );
+}
+
+function renderApprovers(users) {
+  const wrap = $('#approver-list');
+  if (!wrap) return;
+  const approvers = users.filter((u) => u.role !== 'cashier');
+  wrap.innerHTML = approvers
+    .map(
+      (u) => `<div class="pick-row">
+      <span class="meta grow"><strong>${esc(u.name)} ${u.id === state.me?.id ? '(you)' : ''}</strong>
+      <span class="muted small">${esc(u.username)} · ${esc(u.role)} · ${u.has_totp ? 'has an authenticator' : 'no authenticator'}</span></span>
+      <button class="ghost reset-totp" data-id="${u.id}" data-name="${esc(u.name)}">New secret</button>
+    </div>`
+    )
+    .join('');
+  $$('#approver-list .reset-totp').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const go = await openAsk({
+        title: 'New approval secret',
+        html: `<p>Make a new secret for ${esc(b.dataset.name)}? The old code in the authenticator app stops working.</p>`,
+        okText: 'Make a new secret',
+      });
+      if (!go) return;
+      try {
+        const res = await api('/users/' + b.dataset.id + '/totp', { method: 'POST', body: {} });
+        showTotpSetup(res, b.dataset.name);
+        await loadAdmin();
+      } catch (err) {
+        $('#totp-msg').textContent = err.message;
+      }
+    })
+  );
+}
+
+function showTotpSetup(data, who) {
+  const out = $('#totp-out');
+  if (!out) return;
+  out.innerHTML = `<p class="small">For <strong>${esc(who || 'you')}</strong>. Put this secret in the authenticator app.</p>
+    <code class="mono">${esc(data.secret)}</code>
+    <p class="muted small">Or open this link on the phone:</p>
+    <code class="mono">${esc(data.uri)}</code>
+    <div class="row"><button id="totp-copy" class="ghost" type="button">Copy secret</button></div>`;
+  $('#totp-copy')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(data.secret);
+      toast('Secret copied.');
+    } catch {
+      toast('Copy the text by hand.', true);
+    }
+  });
+}
+
+function renderTypes() {
+  const wrap = $('#types-list');
+  if (!wrap) return;
+  wrap.innerHTML = state.types.length
+    ? state.types
+        .map(
+          (t) => `<div class="type-chip"><span>${esc(t.name)}</span><span class="muted">${esc(t.sizes.join(' '))}${
+            t.exchangeable ? '' : ' · no exchange'
+          }</span></div>`
+        )
+        .join('')
+    : '<p class="empty-tip">No item type yet.</p>';
+}
+
+async function changePassword(name, id) {
+  const values = await openAsk({
+    title: 'Change password',
+    html: `<p class="muted small">${esc(name || '')}</p>
+      <label>Current password <input data-field="current_password" type="password" autocomplete="current-password" /></label>
+      <label>New password <input data-field="password" type="password" autocomplete="new-password" /></label>`,
+    okText: 'Save password',
+    validate: (v) => (String(v.password || '').trim().length < 4 ? 'The new password needs 4 or more characters.' : ''),
+  });
+  if (!values) return;
+  try {
+    await api('/users/me/password', {
+      body: { current_password: values.current_password, password: values.password },
+    });
+    $('#users-msg').textContent = 'Password changed.';
+    toast('Password changed.');
+  } catch (err) {
+    $('#users-msg').textContent = err.message;
+  }
+}
+
+function showAdminTab(tab) {
+  state.adminTab = tab;
+  $$('#admin-tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.adm === tab));
+  ['shop', 'users', 'codes', 'types'].forEach((key) => $('#tab-adm-' + key)?.classList.toggle('hidden', key !== tab));
+  loadAdmin();
+}
+
+$$('#admin-tabs .tab').forEach((b) => b.addEventListener('click', () => showAdminTab(b.dataset.adm)));
+
+$('#settings-edit')?.addEventListener('click', () => {
+  setSettingsLock(false);
+  $('#settings-msg').textContent = 'Edit the values, then press Save.';
+});
+$('#settings-cancel')?.addEventListener('click', async () => {
+  const settings = await api('/settings').catch(() => state.settings);
+  fillSettingsForm(settings);
+  setSettingsLock(true);
+  $('#settings-msg').textContent = '';
+});
+$('#settings-save')?.addEventListener('click', async () => {
+  const form = $('#settings-form');
   const body = {};
-  for (const [k, v] of data.entries()) body[k] = v;
+  SETTING_FIELDS.forEach((key) => {
+    if (form.elements[key]) body[key] = form.elements[key].value;
+  });
   try {
     const res = await api('/settings', { method: 'PATCH', body });
     state.settings = res.settings;
-    $('#settings-msg').textContent = 'Saved.';
+    fillSettingsForm(res.settings);
+    setSettingsLock(true);
+    $('#settings-msg').textContent = 'Settings saved.';
+    toast('Settings saved.');
   } catch (err) {
     $('#settings-msg').textContent = err.message;
+  }
+});
+
+$('#cipher-eye')?.addEventListener('click', () => {
+  const input = $('#cipher-input');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  $('#cipher-eye').textContent = show ? 'Hide' : 'View';
+});
+
+$('#my-password')?.addEventListener('click', () => changePassword(state.me?.name, state.me?.id));
+
+$('#user-new')?.addEventListener('click', async () => {
+  const values = await openAsk({
+    title: 'Add user',
+    html: `<div class="grid2">
+        <label>Username (the login) * <input data-field="username" /></label>
+        <label>Name * <input data-field="name" /></label>
+      </div>
+      <label>Role <select data-field="role">
+        <option value="cashier">Cashier</option>
+        <option value="manager">Manager</option>
+        <option value="admin">Owner (admin)</option>
+      </select></label>
+      <label>First password * <input data-field="password" type="password" /></label>
+      <p class="muted small">A cashier uses an owner or manager code to approve a return.</p>`,
+    okText: 'Add user',
+    validate: (v) => {
+      if (!String(v.username || '').trim()) return 'A username is needed.';
+      if (!String(v.name || '').trim()) return 'A name is needed.';
+      if (String(v.password || '').trim().length < 4) return 'The password needs 4 or more characters.';
+      return '';
+    },
+  });
+  if (!values) return;
+  try {
+    await api('/users', { body: values });
+    await loadAdmin();
+    toast('User added.');
+  } catch (err) {
+    $('#users-msg').textContent = err.message;
+  }
+});
+
+$('#totp-show')?.addEventListener('click', async () => {
+  try {
+    const data = await api('/users/me/totp');
+    showTotpSetup(data, state.me?.name);
+    if (state.me?.role === 'admin') {
+      $('#totp-msg').textContent = 'As the owner you do not need a code. Shows for a manager.';
+    }
+  } catch (err) {
+    $('#totp-msg').textContent = err.message;
   }
 });
 
@@ -1951,15 +2784,19 @@ $('#type-form')?.addEventListener('submit', async (e) => {
   const data = new FormData(e.target);
   try {
     await api('/item-types', {
-      body: { name: data.get('name'), sizes: String(data.get('sizes')).split(','), exchangeable: data.get('exchangeable') === 'on' },
+      body: {
+        name: data.get('name'),
+        sizes: String(data.get('sizes')).split(','),
+        exchangeable: data.get('exchangeable') === 'on',
+      },
     });
     const { item_types } = await api('/bootstrap');
     state.types = item_types;
-    fillTypes();
-    loadAdmin();
+    renderTypes();
     e.target.reset();
+    $('#type-msg').textContent = 'Item type added.';
   } catch (err) {
-    toast(err.message, true);
+    $('#type-msg').textContent = err.message;
   }
 });
 
@@ -1971,6 +2808,7 @@ async function loadTenants() {
       state.platformApps = await platformApi('/apps').catch(() => []);
     }
     state.tenants = await platformApi('/tenants');
+    state.shopUsers = await platformApi('/shop-users').catch(() => []);
     const tbody = $('#tenant-table');
     tbody.innerHTML = state.tenants.length
       ? state.tenants
@@ -2042,7 +2880,32 @@ function tenantFormHtml(t) {
       </form>
       <p id="tenant-form-msg" class="msg"></p>
     </div>
+    ${isNew ? '' : tenantUsersHtml()}
     ${isNew ? '' : tenantFieldsHtml(t)}`;
+}
+
+// The super admin has full control over the shop users on this PC.
+function tenantUsersHtml() {
+  const users = state.shopUsers || [];
+  return `
+    <div class="panel detail-panel">
+      <h3>Shop users</h3>
+      <p class="muted small">The super admin can set a new password for any shop user.</p>
+      <div class="pick-list">
+        ${
+          users.length
+            ? users
+                .map(
+                  (u) => `<div class="pick-row"><span class="meta grow"><strong>${esc(u.name)}</strong>
+              <span class="muted small">${esc(u.username)} · ${esc(u.role)}${u.active ? '' : ' · turned off'}</span></span>
+              <button class="ghost shop-pass" data-id="${esc(u.id)}" data-name="${esc(u.name)}">New password</button></div>`
+                )
+                .join('')
+            : '<p class="empty-tip">No shop user yet.</p>'
+        }
+      </div>
+      <p id="shop-pass-msg" class="msg"></p>
+    </div>`;
 }
 
 function tenantFieldsHtml(t) {
@@ -2108,6 +2971,24 @@ function renderPlatformDetail() {
     })
   );
   $('#field-form')?.addEventListener('submit', addField);
+  $$('.shop-pass').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const values = await openAsk({
+        title: 'New password',
+        html: `<p class="muted small">${esc(b.dataset.name)}</p><label>New password <input data-field="password" type="password" /></label>`,
+        okText: 'Save password',
+        validate: (v) => (String(v.password || '').trim().length < 4 ? 'The password needs 4 or more characters.' : ''),
+      });
+      if (!values) return;
+      try {
+        await platformApi('/shop-users/' + b.dataset.id + '/password', { body: { password: values.password } });
+        $('#shop-pass-msg').textContent = 'Password changed for ' + b.dataset.name + '.';
+        toast('Password changed.');
+      } catch (err) {
+        $('#shop-pass-msg').textContent = err.message;
+      }
+    })
+  );
 }
 
 async function openTenant(id) {
