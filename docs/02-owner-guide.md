@@ -23,6 +23,8 @@ Close the black window. Do not turn the PC off while a bill is open.
 **If the page looks old after an update**
 Press **Ctrl+F5** on the page. This loads the new screen.
 
+**A new PC, or a copy for a second shop?** See section 12.
+
 ---
 
 ## 2. Logins and roles
@@ -222,3 +224,54 @@ Settings open **locked**. Press **Edit settings**, change what you need, then **
 **Data mistakes.** The owner cannot delete a bill. The person who runs the system (the super admin) can delete one bill, one stock, or all the test data in **Platform → Data control**. Call them before you ask for a delete. A delete cannot be undone, so make a backup first.
 
 **A wrong delete or a wrong entry.** Open **Shop settings → Backups**, pick the copy from before the mistake, and press **Restore**. The app saves the current data as a copy first, so a restore can be undone the same way. The shop reloads with the old records.
+
+---
+
+## 12. Get the app onto a shop PC
+
+You need three things: a USB stick, the app folder, and Node.js on the shop PC. Ask
+the person who looks after the PC to install Node.js once, if it is not there.
+
+**Copy the app to the USB stick**
+1. On the PC where you keep the app, open the app folder.
+2. Copy these to the USB stick: `start-windows.bat`, `server.js`, `package.json`,
+   `README.md`, and the folders `src`, `public`, `scripts` and `docs`.
+3. Do **not** copy the `data` folder or the `backups` folder to a new shop. The new
+   PC makes its own shop data.
+
+**Set up the shop PC**
+1. Install Node.js from nodejs.org once. Use the offline installer if the shop has no
+   internet.
+2. Copy the app folder to `C:\SurgePOS`. Do not put it in Downloads or in a OneDrive
+   folder.
+3. Right-click `start-windows.bat`, then **Send to → Desktop (create shortcut)**.
+   Rename the shortcut to **Surge POS**.
+4. Double-click the shortcut. The black window opens and the shop page opens in the
+   browser.
+5. Log in as the owner. The app asks you to choose your own password. Ask the manager
+   and the cashier to log in once and do the same.
+6. In **Shop settings → Shop**, type the business name, address and phone. Check the
+   receipt footer.
+7. Make the item types and sizes for this shop, then add the first stock in
+   **Inventory → Add stock**.
+8. Open **Shop settings → Backups**, check the folder, and press **Back up now**.
+   This is your clean copy, before the first sale.
+9. Sell one item to test the receipt. Then delete that test bill in **Platform → Data
+   control**, so the real bills start at `A000001`.
+
+**Move a shop that already sells**
+Close the app on the old PC first. Copy the app folder **and** the `data` folder and
+the `backups` folder. Then start the app on the new PC and check one bill.
+
+**Update the app later**
+Close the app. Copy the new files into the same folder and say yes to replace. Do not
+delete `data` or `backups`. Start the app and press **Ctrl+F5** on the page. The bottom
+of the side bar shows the new version number.
+
+**Keep the data safe**
+- The app makes a backup every morning by itself. Look at **Shop settings → Backups**
+  once a week.
+- Once a week, copy the `backups` folder to the USB stick and keep the stick in a
+  different place from the PC.
+- Do not copy `data` or `backups` into a cloud folder that syncs all day. A sync tool
+  can lock the database.

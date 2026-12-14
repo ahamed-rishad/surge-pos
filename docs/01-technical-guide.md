@@ -77,6 +77,71 @@ set POS_DATA_DIR=D:\SurgeData
 node server.js
 ```
 
+### 2.5 Share the app with a shop PC (USB stick)
+This is the whole process. It takes about 15 minutes on a new PC.
+
+**On your own PC, make the release folder**
+1. Take the app files only: `server.js`, `package.json`, `README.md`,
+   `start-windows.bat`, and the folders `src/`, `public/`, `scripts/`, `docs/`.
+   The release zip is built with:
+   ```
+   zip -qr pos-suite-v0.8.zip server.js package.json README.md CHANGELOG.md start-windows.bat .gitignore src public scripts docs
+   ```
+2. Leave out `data/`, `backups/`, `node_modules/` and any screenshot or zip file.
+   The shop PC makes its own data on the first start. `data/` and `backups/` are in
+   `.gitignore` for the same reason.
+3. Copy the zip or the folder to a USB stick. Safely remove the stick.
+
+**On the shop PC**
+4. Install Node.js 24 from the offline `.msi` once. Open a new black window and run
+   `node -v`. It must print `v24` or higher. Node 22.5 is the minimum.
+5. Copy the folder to the PC. Use a plain local path such as `C:\SurgePOS`. Do not
+   put it in `Downloads`, in a temp folder, or in OneDrive or another synced folder;
+   a sync tool can lock the database file.
+6. Open the folder and check these are at the top level: `start-windows.bat`,
+   `server.js`, `package.json`, `src`, `public`.
+7. Make a shortcut: right-click `start-windows.bat` → **Send to** → **Desktop
+   (create shortcut)**. Rename the shortcut to **Surge POS**.
+   To start the app with the PC, press Win+R, type `shell:startup`, and put a copy of
+   the shortcut in that folder.
+8. Double-click the shortcut. A black window opens and the browser opens
+   `http://localhost:3001`. Leave the black window open while the shop is open.
+9. Log in as `superadmin` / `9999`. The app asks for a new password. Then log in as
+   `owner` / `1234` and do the same, then `manager` and `cashier`. Each one sets its
+   own password at its own first login. The default password cannot be kept.
+10. In **Shop settings → Shop**, set the business name, address, phone, the default
+    discount and the marked price multiplier. Check the receipt footer and the tax
+    note.
+11. Make the item types and the sizes for this shop, then add the first stock.
+    **Inventory → Add stock** takes one shipment with many items.
+12. Open **Shop settings → Backups**. Check the folder and the last copy. Press
+    **Back up now** once, so there is a copy of the clean shop before the first sale.
+13. Sell one test item and print the receipt. Then void it, or delete it in **Platform
+    → Data control**, so the real numbering starts clean.
+14. If other devices in the shop must open the screen, allow port 3001 in Windows
+    Firewall (Inbound Rules → New Rule → Port → TCP 3001) and open
+    `http://<shop PC LAN address>:3001` from that device.
+
+**Every day**
+15. Start the PC, then the shortcut. The app makes one backup by itself.
+16. At closing, print the day report. The black window can stay open; keep the PC on
+    if the shop opens again tomorrow.
+
+### 2.6 Update the app on the shop PC
+Never copy a new `data/` or `backups/` folder over the old one.
+1. On the shop PC, close the black window (or press Ctrl+C in it).
+2. Open **Shop settings → Backups** first, if you can, and press **Back up now**. If
+   the app is already closed, copy the whole `backups/` folder to the USB stick.
+3. Copy the new files from the USB stick into `C:\SurgePOS` and allow Windows to
+   replace the old files. Do not delete `data/` or `backups/`.
+4. Double-click the shortcut. Open the page and press **Ctrl+F5**. The bottom of the
+   side bar shows the new version (`v0.8`).
+5. Sell one test item, then delete it in **Platform → Data control** if it was a
+   test.
+
+If the new version does not start, put the old folder back. The `data/` folder was
+never touched, so the shop records are the same.
+
 ---
 
 ## 3. Roles and permissions
@@ -302,12 +367,30 @@ Use **Shop settings → Backups → Restore** on the PC that runs the shop. It w
 The older way still works with the server stopped: replace `data/pos.db` with a copy of a backup file and delete `pos.db-wal` and `pos.db-shm` if they are there.
 
 ### 7.3 Move to the shop PC
-1. On the new PC: install Node.js 24.
-2. Copy the app folder. Do **not** copy `data/` if you want a fresh shop.
-3. Start once, then log in and set the passwords and the business details.
-4. To move the real shop with its data: copy the app folder **and** `data/pos.db` (with the server stopped on both PCs).
-5. Make a desktop shortcut to `start-windows.bat`. Add it to the Windows startup folder if the PC should always run the POS.
-6. If other devices in the shop must open the screen, allow port 3001 in Windows Firewall and use the PC's LAN address, for example `http://192.168.1.20:3001`.
+A new shop PC with no data: follow section 2.5.
+
+A PC that already runs a shop, moved to new hardware:
+1. Close the app on both PCs.
+2. On the old PC, copy the app folder **and** `data/` (with `pos.db`, `pos.db-wal`
+   and `pos.db-shm`) and the `backups/` folder.
+3. On the new PC, install Node.js 24 and paste the whole folder in place.
+4. Double-click `start-windows.bat`, log in, and check the stock and one test sale.
+5. Make a desktop shortcut as in section 2.5, step 7.
+6. Change `device_code` in the settings table if the new PC is a second till, so bill
+   numbers cannot collide. (The shop screen does not show this field yet.)
+
+### 7.4 One PC, one shop
+Every PC runs one shop: the data in its `data/pos.db`, tenant `T-0001`. The platform
+console on that PC is the super admin login for that one shop.
+
+- A tenant record made in **Platform → Tenants** is a record on this PC only. It does
+  not get its own database file, so it cannot hold its own bills and stock yet.
+- To run a second shop today, use a second PC with its own copy of the app and its
+  own `data/` folder.
+- To control many shops from one place, the server must be hosted (see section 11).
+  Then the platform console in a browser at home reaches the hosted copy, and each
+  tenant gets its own database on that server. The screens, the API and the data
+  model are already split by tenant for that step.
 
 ---
 
@@ -318,7 +401,8 @@ node scripts/smoke.js
 ```
 Starts its own server on port 3411 with a throwaway data folder. It checks the forced password change, the daily backup, logins, items, stocks, bills, returns, the refund, the approval codes, reports, platform tenants, custom fields, the data control (with no leftover row), and a full restore. It prints `All checks passed.` or a list of failures, and exits with code 1 on failure.
 
-The browser test list, with expected results, is in `docs/03-test-cases.md`.
+The browser test list, with expected results, is in `docs/03-test-cases.md`. The next
+features, with what each one needs, are in `docs/04-roadmap.md`.
 
 ---
 
@@ -347,3 +431,32 @@ The browser test list, with expected results, is in `docs/03-test-cases.md`.
 - Do not edit `data/pos.db` with another program while the server runs.
 - Do not copy the `data/` folder to a new PC unless you want that shop data there.
 - Do not delete `data/` while the server runs.
+
+---
+
+## 11. The hosted plan (phase 2)
+
+Today each PC is a complete shop with its own database. The code is already split for
+many shops on one server:
+
+1. **The tenant is a row, not a folder.** `settings.tenant_id` names the tenant this
+   database serves. `tenants`, `tenant_apps` and `tenant_fields` hold its setup. The
+   shop API reads that tenant on every call (`tenantContext()` in `src/db.js`).
+2. **Every write is a fact plus a queue row.** Stock is the sum of `stock_moves`, and
+   each write also appends to `op_log` with an `op_id`, a device and a payload.
+   Replaying a queue row twice cannot double count a sale.
+3. **One schema.** SQLite today, Postgres with the same tables later.
+
+To host it, you need:
+
+| Step | Work |
+| --- | --- |
+| Server | Run `server.js` on a host with HTTPS (a small VPS or a Node host). |
+| One database per tenant | Today one file per PC. Hosted: one `pos.db` per tenant, opened by that tenant's requests. |
+| Login | A shop login must name its tenant, so a session cannot read another shop. The `sid` cookie gains a tenant, or the hostname picks the tenant. |
+| Sync | `GET /api/sync/pending` shows the queue. Add a push endpoint that applies the rows by `op_id`, and a pull endpoint for the other tills. |
+| Offline | A service worker caches the screens, so the counter keeps selling when the line drops. |
+| Platform console | The same console, pointed at the hosted copy. The super admin then makes, suspends and opens a shop from any PC, including one at home. |
+
+Nothing in the current code blocks these steps. Until they are done, the platform
+console acts on one PC only: the shop on that PC.

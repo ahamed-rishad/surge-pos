@@ -1,4 +1,25 @@
+# Shop data and backups. These hold the live records, so they never go to git.
 data/
 backups/
+
+# Release archives made for the shop PC.
+*.zip
+
+# Screenshots and notes for my own use.
+shot-*.png
+
+# Node and editor files.
 node_modules/
+npm-debug.log*
 *.log
+
+# Secrets and local settings. Never commit a real value.
+.env
+.env.*
+
+# Windows and editor droppings.
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
