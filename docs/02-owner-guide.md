@@ -1,7 +1,7 @@
 # Surge POS — Business owner guide
 
 **Who this is for:** the owner and the staff of the shop.
-**Version:** 1.5.0
+**Version:** 1.5.1
 
 This guide explains how to run the shop on the PC: selling, returns, stock, labels, reports and settings. Every action is done in the browser. Nothing needs the internet.
 

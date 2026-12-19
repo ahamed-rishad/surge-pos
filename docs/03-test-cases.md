@@ -447,7 +447,7 @@ Each case: **Do** the steps, then check the **Expected**.
 | T-168 | Tab order owner save | Shop settings → Tab layout: move a tab and save as owner | Order saves and applies to every user. As a manager or cashier the save is refused. |
 | T-169 | Browser regression | Run `npm run ui:test` | Login, cash sale, duplicate list, inventory, stocktake and reports all pass. |
 
-## Part C — Open issues in 1.5.0
+## Part C — Open issues in 1.5.1
 
 | # | Issue | Effect | Workaround |
 | --- | --- | --- | --- |

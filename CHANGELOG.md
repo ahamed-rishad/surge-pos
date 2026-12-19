@@ -3,6 +3,13 @@
 All notable changes to Surge POS. Major releases use `1.0`, later fixes add a
 third digit (`1.0.1`). The three digits are the same as `package.json`.
 
+## 1.5.1
+
+Verification pass for 1.5.0. Re-checked layaway cancel and expiry UI, stocktake
+filters, report day cards, tab layout save and owner-only access, cashier view and
+the damaged-stock pill. Fixed package.json duplicate devDependencies entry. Bumped
+version numbers across the app.
+
 ## 1.5.0
 
 Movable owner-only tabs, layaway and partial payments, phone search in returns and

@@ -4,7 +4,7 @@ A local-first point of sale and stock suite for a small shop. It runs on one
 Windows PC with no internet, keeps every record in one SQLite file, and opens in
 any browser. No npm packages, no build step, no cloud account.
 
-Current version: **1.5.0**. See [CHANGELOG.md](CHANGELOG.md) for what each release
+Current version: **1.5.1**. See [CHANGELOG.md](CHANGELOG.md) for what each release
 changed.
 
 ## What it does
