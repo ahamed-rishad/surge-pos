@@ -1,7 +1,11 @@
 {
   "name": "shop-pos",
-  "version": "0.8.0",
+  "version": "1.5.0",
   "private": true,
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  },
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Local-first POS and stock platform for a small menswear shop",
   "type": "module",
   "engines": {
@@ -11,6 +15,10 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "smoke": "node scripts/smoke.js",
+    "ui:test": "node scripts/ui-test.mjs",
     "fresh": "node scripts/fresh.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
   }
 }

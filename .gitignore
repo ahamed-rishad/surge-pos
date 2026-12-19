@@ -8,6 +8,13 @@ backups/
 # Screenshots and notes for my own use.
 shot-*.png
 
+# Internal working documents. The public repo keeps README, CHANGELOG, LICENSE
+# and the owner guide only.
+docs/01-technical-guide.md
+docs/03-test-cases.md
+docs/04-roadmap.md
+docs/05-user-roles.md
+
 # Node and editor files.
 node_modules/
 npm-debug.log*

@@ -29,6 +29,12 @@ const TABLES = [
   'payments',
   'vouchers',
   'loyalty_credits',
+  'customers',
+  'supplier_credits',
+  'day_closes',
+  'day_sessions',
+  'stocktakes',
+  'stocktake_lines',
   'approvals',
   'audit_log',
   'platform_users',
@@ -64,11 +70,53 @@ export function makeBackup(reason = 'manual') {
   setSetting('backup_last_at', nowIso());
   setSetting('backup_last_file', file);
   setSetting('backup_last_reason', reason);
-  return { file, at: nowIso(), reason, bytes: fs.statSync(dest).size };
+  const out = { file, at: nowIso(), reason, bytes: fs.statSync(dest).size };
+  // Copy to the extra folder (USB drive or network folder) when the owner set one.
+  const copyDir = String(getSetting('backup_copy_dir') || '').trim();
+  if (copyDir) {
+    try {
+      fs.mkdirSync(copyDir, { recursive: true });
+      const target = path.join(copyDir, file);
+      fs.copyFileSync(dest, target);
+      setSetting('backup_last_copy_file', target);
+      setSetting('backup_last_copy_at', nowIso());
+      setSetting('backup_last_copy_error', '');
+      out.copied_to = target;
+    } catch (err) {
+      setSetting('backup_last_copy_error', err.message);
+      out.copy_error = err.message;
+    }
+  }
+  return out;
 }
 
-// The server calls this on start and every half hour. It copies once a day.
+// Copy the newest backup to the extra folder now.
+export function copyLatestBackup() {
+  const copyDir = String(getSetting('backup_copy_dir') || '').trim();
+  if (!copyDir) throw new Error('Set the extra backup folder first.');
+  const latest = listBackups()[0];
+  if (!latest) throw new Error('There is no backup to copy yet.');
+  fs.mkdirSync(copyDir, { recursive: true });
+  const target = path.join(copyDir, latest.file);
+  fs.copyFileSync(path.join(BACKUP_DIR, latest.file), target);
+  setSetting('backup_last_copy_file', target);
+  setSetting('backup_last_copy_at', nowIso());
+  setSetting('backup_last_copy_error', '');
+  return { file: latest.file, to: target };
+}
+
+// The server calls this on start and every few minutes. It copies once a day, or
+// once an hour when the owner picks the hourly mode.
 export function ensureDailyBackup() {
+  const mode = String(getSetting('backup_mode') || 'daily') === 'hourly' ? 'hourly' : 'daily';
+  if (mode === 'hourly') {
+    const hour = nowIso().slice(0, 13);
+    if (getSetting('backup_last_hour') === hour) return null;
+    const made = makeBackup('auto-hourly');
+    setSetting('backup_last_hour', hour);
+    setSetting('backup_last_day', nowIso().slice(0, 10));
+    return made;
+  }
   const today = nowIso().slice(0, 10);
   if (getSetting('backup_last_day') === today) return null;
   const made = makeBackup('auto');
@@ -80,6 +128,11 @@ export function backupInfo() {
   return {
     dir: BACKUP_DIR,
     keep: KEEP,
+    mode: String(getSetting('backup_mode') || 'daily'),
+    copy_dir: getSetting('backup_copy_dir', '') || '',
+    copy_at: getSetting('backup_last_copy_at', '') || '',
+    copy_file: getSetting('backup_last_copy_file', '') || '',
+    copy_error: getSetting('backup_last_copy_error', '') || '',
     last_at: getSetting('backup_last_at', ''),
     last_file: getSetting('backup_last_file', ''),
     last_reason: getSetting('backup_last_reason', ''),
@@ -111,9 +164,8 @@ export function restoreBackup(file) {
   tx(() => {
     for (const table of TABLES) {
       const rows = data[table];
-      if (!rows) continue;
       db.exec('DELETE FROM ' + table);
-      if (!rows.length) continue;
+      if (!rows || !rows.length) continue;
       const cols = Object.keys(rows[0]);
       const stmt = db.prepare(
         'INSERT INTO ' + table + ' (' + cols.join(',') + ') VALUES (' + cols.map(() => '?').join(',') + ')'

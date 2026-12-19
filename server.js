@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleApi, HttpError } from './src/api.js';
+import { handleApi, HttpError, expireLayaways } from './src/api.js';
 import { handlePlatform, PlatformError } from './src/platform.js';
 import { db, DATA_DIR } from './src/db.js';
 import { ensureDailyBackup } from './src/backup.js';
@@ -153,7 +153,7 @@ const server = http.createServer(async (req, res) => {
         } catch (err) {
           const status = err instanceof PlatformError || err instanceof HttpError ? err.status : 500;
           if (status === 500) console.error(err);
-          return sendJson(res, status, { error: err.message || 'Server error' });
+          return sendJson(res, status, { error: err.message || 'Server error', ...(err.extra || {}) });
         }
       }
 
@@ -181,14 +181,14 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error(err);
-      return sendJson(res, status, { error: err.message || 'Server error' });
+      return sendJson(res, status, { error: err.message || 'Server error', ...(err.extra || {}) });
     }
   }
 
   serveStatic(res, url.pathname);
 });
 
-// One backup a day, on the first start of the day. Another try every half hour.
+// One backup a day (or one an hour in hourly mode). The check runs every 5 minutes.
 function dailyBackup() {
   try {
     const made = ensureDailyBackup();
@@ -198,9 +198,21 @@ function dailyBackup() {
   }
 }
 
+// Release reserved stock when a layaway passes its expiry date.
+function housekeeping() {
+  try {
+    const n = expireLayaways();
+    if (n) console.log('  ' + n + ' layaway(s) expired; pieces went back to stock.');
+  } catch (err) {
+    console.error('  Layaway check failed: ' + err.message);
+  }
+}
+
 server.listen(PORT, HOST, () => {
   dailyBackup();
-  setInterval(dailyBackup, 30 * 60 * 1000).unref();
+  housekeeping();
+  setInterval(dailyBackup, 5 * 60 * 1000).unref();
+  setInterval(housekeeping, 60 * 1000).unref();
   console.log('');
   console.log('  Shop POS is running.');
   console.log('  Open this address in a browser:  http://localhost:' + PORT);

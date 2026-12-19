@@ -4,6 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Surge POS</title>
+    <script>
+      try {
+        if (localStorage.getItem('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+      } catch (e) {}
+    </script>
     <link rel="stylesheet" href="/style.css" />
     <style id="page-style"></style>
   </head>
@@ -11,12 +16,10 @@
     <div id="login" class="login hidden">
       <form id="login-form" class="login-card">
         <h1>Surge POS</h1>
-        <p class="muted">Log in with your username and password.</p>
-        <label>Username <input name="username" autocomplete="username" required /></label>
-        <label>Password <input name="pin" type="password" autocomplete="current-password" required /></label>
-        <button class="primary" type="submit">Log in</button>
+        <label>Username <input name="username" data-testid="login-username" autocomplete="username" required /></label>
+        <label>Password <input name="pin" data-testid="login-password" type="password" autocomplete="current-password" required /></label>
+        <button class="primary" type="submit" data-testid="login-submit">Log in</button>
         <p id="login-error" class="error"></p>
-        <p class="muted small">Shop staff use the shop login. The platform owner uses the super admin login.</p>
       </form>
     </div>
 
@@ -33,6 +36,7 @@
         </div>
         <nav class="rail-nav" id="app-nav"></nav>
         <div class="rail-foot">
+          <div class="rail-clock" id="rail-clock"></div>
           <button id="profile-btn" class="rail-btn">
             <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></svg></span>
             <span class="lbl">My profile</span>
@@ -41,7 +45,7 @@
             <span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" /><path d="M10 16l-4-4 4-4" /><path d="M6 12h9" /></svg></span>
             <span class="lbl">Log out</span>
           </button>
-          <div class="rail-version">v0.8</div>
+          <div class="rail-version">v1.5.0</div>
         </div>
       </aside>
 
@@ -53,14 +57,14 @@
               <h1 id="pos-title">Surge Point of Sales</h1>
               <p class="muted small" id="pos-sub">Scan an item to start a bill.</p>
             </div>
-            <span class="pill" id="pos-device"></span>
           </div>
 
           <div class="tabs" id="pos-tabs">
-            <button class="tab active" data-tab="sell">Sell</button>
-            <button class="tab" data-tab="returns">Returns</button>
-            <button class="tab" data-tab="exchanges">Exchanges</button>
-            <button class="tab" data-tab="held">Held bills<span class="tab-count" id="held-count"></span></button>
+            <button class="tab active" data-tab="sell" data-testid="pos-tab-sell">Sell</button>
+            <button class="tab" data-tab="returns" data-testid="pos-tab-returns">Returns</button>
+            <button class="tab" data-tab="exchanges" data-testid="pos-tab-exchanges">Exchanges</button>
+            <button class="tab" data-tab="held" data-testid="pos-tab-held">Held bills<span class="tab-count" id="held-count"></span></button>
+            <button class="tab" data-tab="duplicate" data-testid="pos-tab-duplicate">Duplicate bill</button>
           </div>
 
           <div class="view-body">
@@ -68,22 +72,25 @@
               <div class="panel">
                 <div class="scan-row">
                   <div class="scan-wrap">
-                    <input id="scan" class="scan" autocomplete="off" placeholder="Scan a barcode, or type a name or SKU code to search" />
+                    <input id="scan" class="scan" data-testid="scan" autocomplete="off" title="Search (F2)" placeholder="Scan code, or type to search" />
                     <div id="scan-results" class="scan-results hidden"></div>
                   </div>
-                  <input id="scan-qty" class="qty" type="number" min="1" value="1" title="Quantity" />
-                  <button id="scan-add" class="primary">Add</button>
+                  <button id="scan-search" class="ghost" type="button" data-testid="scan-search">Search <span class="kbd-hint">(F2)</span></button>
+                  <button id="scan-add" class="primary" data-testid="scan-add">Add</button>
                 </div>
 
                 <div class="bill-head">
                   <div class="bill-title">
                     <strong id="bill-label">New bill</strong>
                     <span class="muted small" id="bill-kind"></span>
+                    <span class="muted small" id="bill-customer"></span>
                   </div>
                   <div class="bill-actions">
+                    <button id="bill-customer-btn" class="ghost" data-testid="bill-customer" title="Add a customer phone to this bill">Customer</button>
                     <label class="inline">Bill discount % <input id="bill-discount" type="number" min="0" max="100" step="0.5" class="tiny" /></label>
-                    <button id="bill-hold" class="ghost">Hold</button>
-                    <button id="bill-clear" class="ghost danger-text">Discard</button>
+                    <button id="bill-layaway" class="ghost" data-testid="bill-layaway" title="Take a deposit and hold the pieces for the customer">Layaway</button>
+                    <button id="bill-hold" class="ghost" data-testid="bill-hold" title="Hold this bill (F4)">Hold <span class="kbd-hint">(F4)</span></button>
+                    <button id="bill-clear" class="ghost danger-text" data-testid="bill-clear">Discard</button>
                   </div>
                 </div>
 
@@ -110,11 +117,20 @@
             <div class="tab-panel hidden" id="tab-held">
               <div class="panel">
                 <div class="row between">
-                  <h2>Held bills</h2>
-                  <button id="held-refresh" class="ghost">Refresh</button>
+                  <span class="tip" title="A held bill keeps its items. Press Resume to load it back into Sell. A layaway has a deposit paid and reserved pieces; collect the balance or cancel it here.">i</span>
+                  <button id="held-refresh" class="ghost" data-testid="held-refresh">Refresh</button>
                 </div>
-                <p class="muted small">Pick a bill to load its items back into Sell.</p>
+                <h3 style="margin:10px 0 6px">Open layaways</h3>
+                <div id="layaway-list" class="pick-list" data-testid="layaway-list"></div>
+                <h3 style="margin:16px 0 6px">Held bills</h3>
                 <div id="held-list" class="held-list"></div>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-duplicate">
+              <div class="panel">
+                <div id="dup-view" data-testid="dup-view"></div>
+                <p id="dup-msg" class="msg"></p>
               </div>
             </div>
           </div>
@@ -127,46 +143,64 @@
               <h1>Inventory</h1>
               <p class="muted small">A stock is one shipment. It can hold many items, each with sizes and pieces.</p>
             </div>
-            <span class="pill" id="inv-count"></span>
           </div>
 
-          <div class="tabs" id="inv-tabs">
-            <button class="tab active" data-inv="products">Products</button>
-            <button class="tab" data-inv="add">Add stock</button>
-            <button class="tab" data-inv="import">Import stock</button>
-            <button class="tab" data-inv="export">Export labels</button>
+                      <div class="tabs" id="inv-tabs">
+            <button class="tab active" data-inv="products" data-testid="inv-tab-products">Products</button>
+            <button class="tab" data-inv="stocks" data-testid="inv-tab-stocks">Stocks</button>
+            <button class="tab" data-inv="add" data-testid="inv-tab-add">Add stock</button>
+            <button class="tab" data-inv="import" data-testid="inv-tab-import">Import stock</button>
+            <button class="tab" data-inv="export" data-testid="inv-tab-export">Export labels</button>
+            <button class="tab" data-inv="stocktake" data-testid="inv-tab-stocktake">Stocktake</button>
           </div>
 
           <div class="view-body">
             <div class="tab-panel" id="tab-inv-products">
               <div class="panel">
                 <div class="toolbar">
-                  <input id="stock-search" class="grow" placeholder="Search name, brand, material, size, code or stock number" />
+                  <input id="stock-search" class="grow" data-testid="stock-search" placeholder="Search name, brand, material, size, code or stock number" />
                   <select id="stock-type" title="Filter by item type"><option value="">All item types</option></select>
-                  <select id="stock-sort" title="Sort the list">
+                  <select id="stock-sort" data-testid="stock-sort" title="Sort the list">
                     <option value="name">Sort: A to Z</option>
                     <option value="added">Sort: newest stock first</option>
                     <option value="stock">Sort: stock number</option>
                   </select>
+                  <label class="check"><input id="stock-hide-zero" type="checkbox" /> Hide 0 stock</label>
                   <button id="stock-refresh" class="ghost">Refresh</button>
                 </div>
                 <div class="table-wrap scroll-y">
                   <table class="list">
-                    <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th>Stock</th><th></th></tr></thead>
+                    <thead><tr><th>Code</th><th>Item</th><th>Size</th><th class="num">Marked</th><th class="num">Cost</th><th class="num">Qty</th><th class="num">Damaged</th><th>Stock</th><th></th></tr></thead>
                     <tbody id="stock-table"></tbody>
                   </table>
                 </div>
               </div>
             </div>
 
+            <div class="tab-panel hidden" id="tab-inv-stocks">
+              <div class="panel">
+                <div class="toolbar">
+                  <input id="stocks-search" class="grow" placeholder="Search stocks by name, number, supplier or invoice" autocomplete="off" />
+                  <button id="stocks-refresh" class="ghost ml-auto">Refresh</button>
+                  <span class="tip" title="Each stock is one shipment. Press Edit to change its name, supplier or items. Only the owner can edit a stock.">i</span>
+                </div>
+                <div class="table-wrap scroll-y">
+                  <table class="list">
+                    <thead><tr><th>Stock name</th><th>Number</th><th>Supplier</th><th class="num">Items</th><th class="num">Pieces</th><th>Date</th><th></th></tr></thead>
+                    <tbody id="stocks-table"></tbody>
+                  </table>
+                </div>
+                <p id="stocks-msg" class="msg"></p>
+              </div>
+            </div>
+
             <div class="tab-panel hidden" id="tab-inv-add">
               <div class="panel">
                 <div class="row between">
-                  <h2>New stock</h2>
-                  <span class="muted small">One shipment. Add as many items as came in.</span>
+                  <span class="tip" title="One shipment. Give it a name. Add as many items as came in. Fields marked * are needed.">i</span>
                 </div>
-                <p class="muted small">Fields marked * are needed. A size with 0 pieces is not added.</p>
                 <div class="grid3 ship-head">
+                  <label>Stock name * <input id="ship-name" placeholder="Summer shirts — City Textiles" /></label>
                   <label>Supplier <input id="ship-supplier" placeholder="City Textiles" /></label>
                   <label>Invoice no. <input id="ship-invoice" placeholder="INV-1001" /></label>
                   <label>Note <input id="ship-note" placeholder="Optional" /></label>
@@ -185,11 +219,9 @@
             <div class="tab-panel hidden" id="tab-inv-import">
               <div class="panel">
                 <div class="row between">
-                  <h2>Import stock</h2>
+                  <span class="tip" title="Each import becomes one new stock. Rows with the same item name and the same type become one item with many sizes. Columns: item_type, custom_name, size, quantity. Optional: brand, material, country_of_origin, cost, marked_price, supplier, invoice_no.">i</span>
                   <button id="csv-template" class="ghost">Download template</button>
                 </div>
-                <p class="muted small">Each import becomes one new stock. Rows with the same item name and the same type become one item with many sizes.</p>
-                <p class="muted small">Columns: item_type, custom_name, size, quantity. Optional: brand, material, country_of_origin, cost, marked_price, supplier, invoice_no.</p>
                 <div class="grid3">
                   <label>Supplier <input id="csv-supplier" placeholder="Optional" /></label>
                   <label>Invoice no. <input id="csv-invoice" placeholder="Optional" /></label>
@@ -203,13 +235,25 @@
             <div class="tab-panel hidden" id="tab-inv-export">
               <div class="panel">
                 <div class="row between">
-                  <h2>Export stock labels</h2>
+                  <span class="tip" title="Tick the stocks you need. The file opens in the Labels app as Bulk labels.">i</span>
                   <button id="export-refresh" class="ghost">Refresh</button>
                 </div>
-                <p class="muted small">Tick the stocks you need. The file opens in the Labels app as Bulk labels.</p>
                 <div id="export-stocks" class="pick-list"></div>
                 <div class="row"><button id="export-labels" class="primary">Download labels CSV</button></div>
                 <p id="export-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-inv-stocktake">
+              <div class="panel">
+                <div class="toolbar wrap">
+                  <select id="stk-stock" data-testid="stk-stock" title="What to count"><option value="">The whole shop</option></select>
+                  <input id="stk-note" class="grow" data-testid="stk-note" placeholder="Note (optional)" autocomplete="off" />
+                  <button id="stk-start" class="primary" data-testid="stk-start">Start stocktake</button>
+                  <span class="tip" title="Count a stock or the whole shop. Enter the counted pieces for each size and post: the app books one adjustment per size with the reason stocktake.">i</span>
+                </div>
+                <div id="stocktake-out"></div>
+                <p id="stk-msg" class="msg"></p>
               </div>
             </div>
           </div>
@@ -222,8 +266,8 @@
               <h1>Labels</h1>
               <p class="muted small">Find an item or load a stock, then print a sheet on any printer.</p>
             </div>
-            <div class="row">
-              <span class="pill" id="label-count"></span>
+            <div class="row wrap">
+              <button id="label-update-preview" class="ghost">Update preview</button>
               <button id="label-settings-btn" class="ghost">Label and paper</button>
             </div>
           </div>
@@ -237,13 +281,13 @@
           <div class="view-body">
             <div class="tab-panel" id="tab-lbl-custom">
               <div class="panel">
-                <div class="row between">
-                  <h2>Print labels for items</h2>
+                <div class="toolbar">
+                  <div class="scan-wrap grow">
+                    <input id="lbl-search" class="scan" autocomplete="off" placeholder="Search an item by name, brand, size or code" />
+                    <div id="lbl-results" class="scan-results hidden"></div>
+                  </div>
                   <button id="lbl-new-item" class="ghost">New item (not in stock)</button>
-                </div>
-                <div class="scan-wrap" style="max-width:520px">
-                  <input id="lbl-search" class="scan" autocomplete="off" placeholder="Search an item by name, brand, size or code" />
-                  <div id="lbl-results" class="scan-results hidden"></div>
+                  <span class="tip" title="Search an item by name, brand, size or code, then press Print.">i</span>
                 </div>
                 <div class="table-wrap scroll-y">
                   <table class="list">
@@ -251,14 +295,7 @@
                     <tbody id="lbl-cart"></tbody>
                   </table>
                 </div>
-                <div class="row between">
-                  <span class="muted small" id="lbl-cart-count"></span>
-                  <div class="row">
-                    <button id="lbl-preview" class="ghost">Update preview</button>
-                    <button id="lbl-open" class="ghost">Open preview in browser</button>
-                    <button id="lbl-print" class="primary">Print</button>
-                  </div>
-                </div>
+                <p class="muted small" id="lbl-cart-count"></p>
                 <p id="lbl-msg" class="msg"></p>
               </div>
             </div>
@@ -266,25 +303,16 @@
             <div class="tab-panel hidden" id="tab-lbl-bulk">
               <div class="panel">
                 <div class="row between">
-                  <h2>Print labels for a stock</h2>
+                  <span class="tip" title="Copies follow the pieces in stock. Look at Export labels in the Inventory app to download the file.">i</span>
                   <div class="row">
                     <button id="bulk-all" class="ghost">Select all</button>
                     <button id="bulk-none" class="ghost">Select none</button>
                   </div>
                 </div>
-                <p class="muted small">Copies follow the pieces in stock. Look at Export labels in the Inventory app to download the file.</p>
                 <div id="bulk-stocks" class="pick-list"></div>
-                <div class="row between">
-                  <div class="row">
-                    <input id="bulk-copies" type="number" min="0" value="1" class="tiny" title="Copies per piece" />
-                    <span class="muted small">copies for each piece</span>
-                  </div>
-                  <div class="row">
-                    <button id="bulk-load" class="ghost">Load labels</button>
-                    <button id="bulk-preview" class="ghost">Update preview</button>
-                    <button id="bulk-open" class="ghost">Open preview in browser</button>
-                    <button id="bulk-print" class="primary">Print</button>
-                  </div>
+                <div class="row wrap">
+                  <input id="bulk-copies" type="number" min="0" value="1" class="tiny" title="Copies per piece" />
+                  <span class="muted small">copies for each piece</span>
                 </div>
                 <p id="bulk-msg" class="msg"></p>
               </div>
@@ -293,19 +321,11 @@
             <div class="tab-panel hidden" id="tab-lbl-import">
               <div class="panel">
                 <div class="row between">
-                  <h2>Import a label file</h2>
+                  <span class="tip" title="Header names are matched: sku_code, custom_name, item_type, material, size, country_of_origin, marked_price, cost_code, copies.">i</span>
                   <button id="lbl-template" class="ghost">Download template</button>
                 </div>
-                <p class="muted small">Header names are matched: sku_code, custom_name, item_type, material, size, country_of_origin, marked_price, cost_code, copies.</p>
                 <div class="row"><input id="label-file" type="file" accept=".csv,text/csv" /></div>
-                <div class="row between">
-                  <span class="muted small" id="lbl-import-count"></span>
-                  <div class="row">
-                    <button id="lbl-import-preview" class="ghost">Update preview</button>
-                    <button id="lbl-import-open" class="ghost">Open preview in browser</button>
-                    <button id="lbl-import-print" class="primary">Print</button>
-                  </div>
-                </div>
+                <p class="muted small" id="lbl-import-count"></p>
                 <p id="label-msg" class="msg"></p>
               </div>
             </div>
@@ -315,28 +335,38 @@
         <!-- REPORTS -->
         <section class="view" id="view-reports">
           <div class="view-head">
-            <div><h1>Reports</h1><p class="muted small">Money and stock for the shop on this PC.</p></div>
-            <span class="pill" id="report-day-pill"></span>
+            <div><h1>Reports</h1><p class="muted small">Money and stock for this shop.</p></div>
           </div>
 
           <div class="tabs" id="report-tabs">
-            <button class="tab active" data-rep="overview">Overview</button>
-            <button class="tab" data-rep="custom">Custom reports</button>
-            <button class="tab" data-rep="audit">Audit logs</button>
+            <button class="tab active" data-rep="overview" data-testid="rep-tab-overview">Overview</button>
+            <button class="tab" data-rep="custom" data-testid="rep-tab-custom">Custom reports</button>
+            <button class="tab" data-rep="audit" data-testid="rep-tab-audit">Audit logs</button>
+            <button class="tab" data-rep="dayclose" data-testid="rep-tab-dayclose">Day close</button>
+            <button class="tab" data-rep="customers" data-testid="rep-tab-customers">Customers</button>
+            <button class="tab" data-rep="stockwatch" data-testid="rep-tab-stockwatch">Stock watch</button>
           </div>
 
           <div class="view-body">
             <div class="tab-panel" id="tab-rep-overview">
               <div class="panel">
-                <div class="row between">
-                  <h2>Overview</h2>
-                  <div class="row"><input id="report-date" type="date" /><button id="report-run" class="primary">Run</button></div>
+                <div class="toolbar">
+                  <input id="report-date" type="date" />
+                  <button id="report-run" class="primary" data-testid="report-run">Show report</button>
+                  <span class="tip ml-auto" title="Pick a date to see the day report: sales, bills, pieces, cash, card, returns and discounts.">i</span>
                 </div>
                 <div class="cards" id="report-cards"></div>
                 <div class="table-wrap">
                   <table class="list">
                     <thead><tr><th>Item type</th><th class="num">Pieces</th><th class="num">Revenue</th></tr></thead>
                     <tbody id="report-types"></tbody>
+                  </table>
+                </div>
+                <h3 style="margin-top:16px">By user and payment type</h3>
+                <div class="table-wrap">
+                  <table class="list">
+                    <thead><tr><th>User</th><th>Payment</th><th class="num">Bills</th><th class="num">Amount</th></tr></thead>
+                    <tbody id="report-users"></tbody>
                   </table>
                 </div>
                 <p id="report-msg" class="msg"></p>
@@ -346,10 +376,10 @@
             <div class="tab-panel hidden" id="tab-rep-custom">
               <div class="panel">
                 <div class="row between">
-                  <h2>Custom reports</h2>
+                  <span class="tip" title="Pick a report and a date range, then press Show report. Print to PDF keeps a paper copy.">i</span>
                   <div class="row">
                     <button id="custom-print" class="ghost">Print to PDF</button>
-                    <button id="custom-run" class="primary">Run</button>
+                    <button id="custom-run" class="primary">Show report</button>
                   </div>
                 </div>
                 <div class="grid3">
@@ -372,7 +402,7 @@
             <div class="tab-panel hidden" id="tab-rep-audit">
               <div class="panel">
                 <div class="row between">
-                  <h2>Audit logs</h2>
+                  <span class="tip" title="Every important action is logged: who did it, when, and what changed.">i</span>
                   <button id="audit-refresh" class="ghost">Refresh</button>
                 </div>
                 <div class="toolbar">
@@ -390,6 +420,59 @@
                 <p id="audit-msg" class="msg"></p>
               </div>
             </div>
+
+            <div class="tab-panel hidden" id="tab-rep-stockwatch">
+              <div class="panel">
+                <div class="row between">
+                  <span class="tip" title="Low stock: items at or below the low stock limit (Shop settings). Slow stock: items with pieces on hand and no sale in the last 60 days.">i</span>
+                  <button id="stockwatch-refresh" class="ghost">Refresh</button>
+                </div>
+                <div id="stockwatch-out"></div>
+                <p id="stockwatch-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-rep-dayclose">
+              <div class="panel">
+                <div class="toolbar">
+                  <input id="dc-date" type="date" data-testid="dc-date" />
+                  <span class="pill" id="dc-status">Open</span>
+                  <span class="tip ml-auto" title="Close the day when the shop stops selling: count the cash in the drawer and the app shows the difference. A closed till cannot sell until the day is opened again. The owner opens it without a code; a manager uses their own code; a cashier needs the code of the owner or a manager.">i</span>
+                </div>
+                <div id="dc-info" class="cards"></div>
+                <div class="grid2">
+                  <label>Cash counted in the drawer <input id="dc-counted" data-testid="dc-counted" inputmode="decimal" placeholder="0.00" autocomplete="off" /></label>
+                  <label>Note <input id="dc-note" data-testid="dc-note" placeholder="Optional note for the owner" /></label>
+                </div>
+                <div class="row" style="margin-top:10px">
+                  <button id="dc-close" class="primary" data-testid="dc-close">Close the day</button>
+                  <button id="dc-open" class="primary hidden" data-testid="dc-open">Open the day</button>
+                </div>
+                <p id="dc-msg" class="msg"></p>
+                <h3 style="margin-top:14px">Day history</h3>
+                <div class="table-wrap">
+                  <table class="list">
+                    <thead><tr><th>Day</th><th>Opened</th><th>Closed</th><th class="num">Counted</th><th class="num">Expected</th><th class="num">Difference</th><th>Note</th><th>Closed by</th></tr></thead>
+                    <tbody id="dc-history"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-rep-customers">
+              <div class="panel">
+                <div class="toolbar">
+                  <input id="cust-search" class="grow" placeholder="Phone or name" autocomplete="off" />
+                  <button id="cust-search-btn" class="primary ml-auto">Search</button>
+                  <span class="tip" title="Search a customer by phone or name to see past bills and loyalty credit history.">i</span>
+                </div>
+                <div id="cust-list" class="pick-list"></div>
+                <p id="cust-msg" class="msg"></p>
+              </div>
+              <div class="panel" id="cust-detail">
+                <p class="empty-tip">Pick a customer to see past bills and loyalty history.</p>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -397,24 +480,25 @@
         <section class="view" id="view-admin">
           <div class="view-head">
             <div><h1>Shop settings</h1><p class="muted small">Shop information, users, approval codes and item types.</p></div>
-            <span class="pill" id="admin-role"></span>
           </div>
 
           <div class="tabs" id="admin-tabs">
-            <button class="tab active" data-adm="shop">Shop info</button>
-            <button class="tab" data-adm="users">Users</button>
-            <button class="tab" data-adm="codes">Approval codes</button>
-            <button class="tab" data-adm="types">Item types</button>
-            <button class="tab" data-adm="backups">Backups</button>
+            <button class="tab active" data-adm="shop" data-testid="adm-tab-shop">Shop info</button>
+            <button class="tab" data-adm="users" data-testid="adm-tab-users">Users</button>
+            <button class="tab" data-adm="codes" data-testid="adm-tab-codes">Approval codes</button>
+            <button class="tab" data-adm="types" data-testid="adm-tab-types">Item types</button>
+            <button class="tab" data-adm="backups" data-testid="adm-tab-backups">Backups</button>
+            <button class="tab" data-adm="tills" data-testid="adm-tab-tills">Tills</button>
+            <button class="tab" data-adm="layout" data-testid="adm-tab-layout">Tab layout</button>
           </div>
 
           <div class="view-body">
             <div class="tab-panel" id="tab-adm-shop">
               <div class="panel">
                 <div class="row between">
-                  <h2>Shop information</h2>
+                  <span class="tip" title="The business name, phone and address start from the platform tenant record. Press Edit settings to set your own values for the shop.">i</span>
                   <div class="row">
-                    <button id="settings-edit" class="ghost">Edit settings</button>
+                    <button id="settings-edit" class="ghost icon-btn" title="Edit settings" aria-label="Edit settings"><span class="btn-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/></svg></span><span class="btn-label">Edit settings</span></button>
                     <button id="settings-save" class="primary hidden">Save</button>
                     <button id="settings-cancel" class="ghost hidden">Cancel</button>
                   </div>
@@ -428,23 +512,27 @@
                   </div>
                   <h3>Standards</h3>
                   <div class="grid3">
-                    <label>Default discount % <input name="default_discount" type="number" step="0.5" /></label>
-                    <label>Marked price times cost <input name="marked_multiplier" type="number" step="0.05" /></label>
+                    <label>Default discount % <input name="default_discount" type="number" step="0.5" placeholder="Not set" /></label>
+                    <label>Marked price markup % <span class="tip" title="When you enter a target price on a new stock, the marked price is the target price plus this percent. Example: target 2000 with 25% gives a marked price of 2500.">i</span><input name="marked_markup_pct" type="number" step="1" /></label>
                     <label>Exchange days <input name="exchange_days" type="number" /></label>
                     <label>Low stock warning <input name="low_stock" type="number" /></label>
+                    <label>Layaway days <span class="tip" title="How many days a layaway holds its reserved pieces. After that the app releases the pieces and turns the deposit into a voucher.">i</span><input name="layaway_days" type="number" min="1" max="365" /></label>
                   </div>
                   <h3>Loyalty</h3>
                   <div class="grid3">
-                    <label>Loyalty % <input name="loyalty_pct" type="number" step="0.5" /></label>
-                    <label>Loyalty minimum <input name="loyalty_min" type="number" /></label>
+                    <label>Loyalty % <input name="loyalty_pct" type="number" step="0.5" placeholder="Not set" /></label>
+                    <label>Loyalty minimum <input name="loyalty_min" type="number" placeholder="Not set" /></label>
                   </div>
-                  <h3>Receipt and footer</h3>
-                  <label>Receipt footer <input name="receipt_footer" /></label>
-                  <label>Tax note <input name="tax_note" /></label>
                   <h3>Labels</h3>
                   <label>Business name on labels <input name="label_business_name" placeholder="Use the business name when empty" /></label>
-                  <h3>Cost cipher</h3>
-                  <p class="muted small">The ten letters that hide the cost on a label. Each letter stands for a digit, A = 0.</p>
+                  <h3>Receipt printer</h3>
+                  <p class="muted small">Direct printing sends a closed bill to the printer at once. The printer must be switched on and reachable from this computer. Leave the printer empty to use the browser print window instead.</p>
+                  <div class="grid2">
+                    <label>Printer address or queue <span class="tip" title="Where the app sends each receipt. The app keeps no connection open; it connects each time a receipt prints. Network printer: tcp://192.168.1.50:9100. USB printer on a Windows printer queue: its queue name, for example POS-80. Leave empty to use the browser print window. Press Print test page to check it.">i</span><input name="printer_name" placeholder="Empty: browser print window" /></label>
+                    <label>Characters per line <span class="tip" title="How many characters fit on one line of the paper roll. It sets the receipt layout, not the printer. 32 for 58 mm paper, 48 for 80 mm paper. Check the printer manual when unsure.">i</span><input name="printer_chars" type="number" min="24" max="64" step="1" /></label>
+                  </div>
+                  <div class="row"><button id="printer-test" class="ghost" type="button">Print test page</button><span class="muted small" id="printer-test-msg"></span></div>
+                  <h3 class="row">Cost cipher <span class="tip" title="The ten letters that hide the cost on a label. Each letter stands for a digit, A = 0.">i</span></h3>
                   <div class="row">
                     <input name="cost_cipher" id="cipher-input" type="password" maxlength="10" class="grow" />
                     <button id="cipher-eye" class="ghost" type="button">View</button>
@@ -452,18 +540,58 @@
                 </form>
                 <p id="settings-msg" class="msg"></p>
               </div>
+
+              <div class="panel receipt-panel">
+                <div class="row between">
+                  <h2 style="margin:0">Receipt builder</h2>
+                  <div class="row">
+                    <span class="tip" title="Change the receipt for this shop. The preview shows a sample bill. Press Save receipt to keep the changes; bill discount, vouchers, loyalty credit and refund lines follow these settings.">i</span>
+                    <button id="receipt-save" class="primary" type="button">Save receipt</button>
+                  </div>
+                </div>
+                <div class="receipt-builder">
+                  <div class="receipt-controls">
+                    <div class="grid2">
+                      <label>Receipt width (mm) <input id="rd-width" type="number" min="25" max="200" step="1" value="60" /></label>
+                      <label>Font size (px) <input id="rd-font" type="number" min="7" max="30" step="1" value="12" /></label>
+                    </div>
+                    <div class="rd-lines-grid">
+                      <div class="rd-lines-col"><h3>Header lines</h3><div id="rd-header-lines" class="rd-lines"></div><button id="rd-add-header" class="ghost" type="button">+ Add header line</button></div>
+                      <div class="rd-lines-col"><h3>Footer lines</h3><div id="rd-footer-lines" class="rd-lines"></div><button id="rd-add-footer" class="ghost" type="button">+ Add footer line</button></div>
+                      <div class="rd-lines-col"><h3>Voucher footer lines</h3><div id="rd-voucher-lines" class="rd-lines"></div><button id="rd-add-voucher" class="ghost" type="button">+ Add voucher line</button></div>
+                    </div>
+                    <div>
+                      <h3>Available fields</h3>
+                      <p class="muted small">Press a field to add it to the line you are typing in. Voucher lines can also use voucher code and voucher amount.</p>
+                      <div id="rd-tokens" class="token-list"></div>
+                    </div>
+                    <div>
+                      <h3>Bill elements</h3>
+                      <p class="muted small">Tick what prints on a bill. Untick a line to leave it off the receipt.</p>
+                      <div id="rd-show" class="rd-checks"></div>
+                    </div>
+                    <div>
+                      <h3>Text labels</h3>
+                      <div id="rd-labels" class="rd-labels"></div>
+                    </div>
+                    <label>Tax note <span class="tip" title="The small line at the bottom of the receipt about taxes.">i</span><input id="rd-tax-note" /></label>
+                    <p id="receipt-msg" class="msg"></p>
+                  </div>
+                  <div class="receipt-side">
+                    <h3>Preview</h3>
+                    <div class="receipt-preview-wrap"><iframe id="receipt-preview" title="Receipt preview" src="about:blank"></iframe></div>
+                    <p class="muted small">The preview shows a sample bill with the changes not yet saved.</p>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="tab-panel hidden" id="tab-adm-users">
               <div class="panel">
                 <div class="row between">
-                  <h2>Users</h2>
-                  <div class="row">
-                    <button id="user-new" class="ghost">Add user</button>
-                    <button id="my-password" class="ghost">Change my password</button>
-                  </div>
+                  <span class="tip" title="Change your own password in My profile, at the bottom of the side bar. To reset another user's password, contact Surge.">i</span>
+                  <button id="user-new" class="ghost">Add user</button>
                 </div>
-                <p class="muted small">You can change your own password. Only the super admin can change another user's password.</p>
                 <table class="list">
                   <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Approver</th><th></th></tr></thead>
                   <tbody id="users-table"></tbody>
@@ -475,12 +603,11 @@
             <div class="tab-panel hidden" id="tab-adm-codes">
               <div class="panel">
                 <div class="row between">
-                  <h2>Approval codes</h2>
+                  <span class="tip" title="The owner needs no code. A manager uses their own code. A cashier needs the code of the owner or a manager. Each code is 6 digits and works one time.">i</span>
                   <button id="totp-show" class="ghost">Show my code setup</button>
                 </div>
-                <p class="muted small">The owner does not need a code. A manager uses their own code. A cashier can use the code of the owner or a manager.</p>
                 <div id="totp-out" class="setup-box"></div>
-                <h3>Approvers</h3>
+                <h3 class="section-gap">Approvers</h3>
                 <div id="approver-list" class="pick-list"></div>
                 <p id="totp-msg" class="msg"></p>
               </div>
@@ -489,13 +616,15 @@
             <div class="tab-panel hidden" id="tab-adm-backups">
               <div class="panel">
                 <div class="row between">
-                  <h2>Backups</h2>
+                  <span class="tip" title="The app copies the database once a day (or once an hour in hourly mode) and keeps the newest 30 copies. Set an extra copy folder to send each new backup to a USB drive or a network folder. Restore puts every record back from the copy you pick; the current data is copied first, so you can go back.">i</span>
                   <button id="backup-run" class="primary">Back up now</button>
                 </div>
-                <p class="muted small">
-                  The app copies the database one time each day, on the first start of the day. It keeps the newest
-                  30 copies.
-                </p>
+                <div class="grid3">
+                  <label>Automatic backup <select id="backup-mode"><option value="daily">One copy a day</option><option value="hourly">One copy an hour</option></select></label>
+                  <label>Extra copy folder <input id="backup-copy-dir" placeholder="USB drive or network folder" autocomplete="off" /></label>
+                  <div class="row align-end wrap"><button id="backup-save" class="ghost" type="button">Save backup settings</button><button id="backup-copy" class="ghost" type="button">Copy latest now</button></div>
+                </div>
+                <p class="muted small" id="backup-copy-note"></p>
                 <div class="detail-grid">
                   <span class="muted small">Folder</span><strong class="mono" id="backup-dir">—</strong>
                   <span class="muted small">Last backup</span><strong id="backup-last">—</strong>
@@ -506,26 +635,66 @@
                     <tbody id="backup-table"></tbody>
                   </table>
                 </div>
-                <p class="muted small">
-                  Restore puts every record back from the copy you pick. The app copies the current data first, so you
-                  can go back.
-                </p>
                 <p id="backup-msg" class="msg"></p>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-tills">
+              <div class="panel">
+                <div class="row between">
+                  <h3 style="margin:0">This till</h3>
+                  <span class="tip" title="Each till in the shop has its own code. The code starts the bill number and stays with each sale, so the owner can see which till made it. Use A for the first till, B for the second, and so on.">i</span>
+                </div>
+                <p class="muted small">A till is one computer or browser that sells. Two tills in the same shop use the same data at the same time.</p>
+                <div class="grid2">
+                  <label>Till code <input id="till-code" maxlength="3" placeholder="A" autocomplete="off" /></label>
+                  <div class="row align-end"><button id="till-save" class="primary" type="button">Save till code</button></div>
+                </div>
+                <p id="till-msg" class="msg"></p>
+              </div>
+              <div class="panel">
+                <div class="row between">
+                  <h3 style="margin:0">Second till on the shop network</h3>
+                  <span class="tip" title="The computer that runs the app holds the shop data. A second computer on the same network opens the app in its browser and works on the same data. No sync or copy is needed. Keep the main computer switched on while another till sells.">i</span>
+                </div>
+                <ol class="help-list">
+                  <li>Keep the main computer on. It runs the app and holds the shop data.</li>
+                  <li>Connect the second computer to the same Wi-Fi or network cable.</li>
+                  <li>On the second computer open one of these addresses in the browser:</li>
+                </ol>
+                <div id="till-urls" class="url-list mono"></div>
+                <p class="muted small" id="till-net-note"></p>
+                <ol class="help-list" start="4">
+                  <li>Log in on the second computer with a shop user, then set its till code to B above.</li>
+                  <li>If Windows asks about the firewall, choose Allow. Both tills then show every sale at once.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="tab-panel hidden" id="tab-adm-layout">
+              <div class="panel">
+                <div class="row between wrap">
+                  <div>
+                    <h3 style="margin:0">Tab layout</h3>
+                    <p class="muted small">Move the tabs each app shows to match how your shop works. Only the owner can change this. The first tab opens first.</p>
+                  </div>
+                  <div class="row">
+                    <button id="layout-save" class="primary" type="button" data-testid="layout-save">Save layout</button>
+                    <button id="layout-reset" class="ghost" type="button" data-testid="layout-reset">Reset to default</button>
+                  </div>
+                </div>
+                <div id="tab-layout-out"></div>
+                <p id="layout-msg" class="msg"></p>
               </div>
             </div>
 
             <div class="tab-panel hidden" id="tab-adm-types">
               <div class="panel">
-                <h2>Item types</h2>
+                <div class="toolbar">
+                  <input id="type-search" class="grow" placeholder="Search item types by name or size" autocomplete="off" />
+                  <button id="type-new" class="primary" type="button">Add item type</button>
+                </div>
                 <div id="types-list" class="types-list"></div>
-                <form id="type-form" class="form">
-                  <div class="grid2">
-                    <label>Name <input name="name" required /></label>
-                    <label>Sizes, comma separated <input name="sizes" placeholder="S,M,L,XL" required /></label>
-                  </div>
-                  <label class="check"><input type="checkbox" name="exchangeable" checked /> Exchangeable</label>
-                  <button class="ghost" type="submit">Add item type</button>
-                </form>
                 <p id="type-msg" class="msg"></p>
               </div>
             </div>
@@ -535,29 +704,39 @@
         <!-- PLATFORM -->
         <section class="view" id="view-platform">
           <div class="view-head">
-            <div><h1>Platform console</h1><p class="muted small">Make an instance, choose its apps, and remove records you do not want.</p></div>
+            <div><h1>Platform console</h1><p class="muted small" id="plat-sub">Overview of the shops on this platform.</p></div>
             <button id="tenant-new" class="primary">New tenant</button>
           </div>
 
           <div class="tabs" id="plat-tabs">
-            <button class="tab active" data-tab="tenants">Tenants</button>
+            <button class="tab active" data-tab="overview">Overview</button>
+            <button class="tab" data-tab="tenants">Tenants</button>
             <button class="tab" data-tab="data">Data control</button>
+            <button class="tab" data-tab="roles">Roles</button>
           </div>
 
           <div class="view-body">
-            <div class="tab-panel" id="plat-tenants">
-              <div class="panel">
-                <div class="table-wrap">
-                  <table class="list">
-                    <thead><tr><th>Business</th><th>Code</th><th>Apps</th><th>Status</th><th></th></tr></thead>
-                    <tbody id="tenant-table"></tbody>
-                  </table>
+            <div class="tab-panel" id="plat-overview"></div>
+
+            <div class="tab-panel hidden" id="plat-tenants">
+                                <div id="tenant-list-panel">
+                <div class="panel">
+                  <div class="toolbar">
+                    <input id="tenant-search" class="grow" placeholder="Search tenants by name or code" autocomplete="off" />
+                  </div>
+                  <div class="table-wrap">
+                    <table class="list">
+                      <thead><tr><th>Business</th><th>Code</th><th>Apps</th><th>Status</th><th></th></tr></thead>
+                      <tbody id="tenant-table"></tbody>
+                    </table>
+                  </div>
+                  <p id="tenant-msg" class="msg"></p>
                 </div>
-                <p id="tenant-msg" class="msg"></p>
               </div>
             </div>
 
             <div class="tab-panel hidden" id="plat-data"></div>
+            <div class="tab-panel hidden" id="plat-roles"></div>
           </div>
         </section>
       </main>
@@ -582,17 +761,17 @@
       </form>
       <p id="password-msg" class="msg"></p>
       <hr />
-      <div class="detail-grid">
-        <span class="muted small">Tenant ID</span>
-        <strong class="mono" id="profile-tenant">—</strong>
+      <div class="theme-row">
+        <div><strong>Dark mode</strong><div class="muted small">Use a dark colour scheme on this computer.</div></div>
+        <label class="switch"><input type="checkbox" id="theme-toggle" aria-label="Dark mode" /><span class="switch-track"></span></label>
       </div>
     </dialog>
 
-    <dialog id="label-settings-dialog" class="dialog">
+    <dialog id="label-settings-dialog" class="dialog dialog-wide">
       <div class="dialog-head"><h2>Label and paper</h2><button class="dialog-x" type="button" data-close="label-settings-dialog">×</button></div>
       <div class="grid2">
-        <label>Label width (in) <input id="lbl-w" type="number" step="0.1" min="0.5" value="2" /></label>
-        <label>Label height (in) <input id="lbl-h" type="number" step="0.1" min="0.5" value="2" /></label>
+        <label>Label width (in) <input id="lbl-w" type="number" step="0.1" min="1" value="2" /></label>
+        <label>Label height (in) <input id="lbl-h" type="number" step="0.1" min="1" value="2" /></label>
         <label>Paper <select id="lbl-paper"></select></label>
         <label>Paper width (mm) <input id="lbl-paper-w" type="number" min="20" value="210" /></label>
         <label>Paper height (mm) <input id="lbl-paper-h" type="number" min="20" value="297" /></label>
@@ -602,22 +781,65 @@
         <label>Font scale <input id="lbl-font" type="number" step="0.1" min="0.5" max="3" value="1" /></label>
       </div>
       <div class="row wrap">
-        <label class="check"><input id="lbl-barcode" type="checkbox" checked /> Show barcode</label>
         <label class="check"><input id="lbl-rotate" type="checkbox" /> Turn labels sideways</label>
-        <label class="check"><input id="lbl-business" type="checkbox" checked /> Business name on the label</label>
       </div>
       <p class="muted small" id="lbl-fit"></p>
-      <h3>What prints</h3>
-      <div id="label-fields" class="grid2"></div>
-      <div class="row dialog-actions">
-        <button id="lbl-settings-apply" class="primary" type="button">Apply and update preview</button>
+      <div id="label-layout-section">
+                  <h3>Layout</h3>
+        <div class="row wrap align-end">
+          <label class="grow">Layout for printing <select id="lbl-layout-select"></select></label>
+          <button id="lbl-layout-new" class="ghost" type="button">New layout</button>
+          <button id="lbl-layout-delete" class="ghost danger-text" type="button">Delete layout</button>
+        </div>
+        <label>Layout name <input id="lbl-layout-name" placeholder="e.g. Big price tag" /></label>
+        <h3>What prints</h3>
+        <p class="muted small">Add a field from the search box. Drag a field on the label to move it on the grid. Drag the corner handle to resize it. Use the pen button to set the exact column, row, alignment, text size and font.</p>
+        <div class="search-pick">
+          <input id="label-field-search" placeholder="Search a field to add" autocomplete="off" />
+          <div id="label-field-options" class="scan-results hidden"></div>
+        </div>
+        <div id="label-selected-fields" class="field-picks"></div>
+        <div class="designer-wrap"><div id="des-canvas"></div></div>
+        <p class="muted small">You can save up to five layouts. The default layout always stays. Press Apply to save the layout and paper settings.</p>
       </div>
+      <p class="muted small hidden" id="label-paper-only-note">Your role can set the paper and print labels. Ask the owner or a manager to change the label layouts.</p>
+      <div class="row dialog-actions">
+        <button id="lbl-settings-apply" class="primary" type="button">Apply</button>
+      </div>
+    </dialog>
+
+    <dialog id="label-field-dialog" class="dialog dialog-narrow">
+      <div class="dialog-head"><h2 id="label-field-title">Edit field</h2><button class="dialog-x" type="button" data-close="label-field-dialog">×</button></div>
+      <div class="form">
+        <p class="muted small" id="lf-style-note"></p>
+        <div class="grid2">
+          <label id="lf-size-label">Text size <select id="lf-size"></select></label>
+          <label id="lf-font-label">Font <select id="lf-font"></select></label>
+        </div>
+        <div>
+          <span class="field-caption">Text alignment</span>
+          <div class="seg" id="lf-align" role="group" aria-label="Text alignment">
+            <button type="button" data-align="left">Left</button>
+            <button type="button" data-align="center">Center</button>
+            <button type="button" data-align="right">Right</button>
+          </div>
+        </div>
+        <div class="grid2">
+          <label>Column (1–12) <input id="lf-x" type="number" min="1" max="12" step="1" /></label>
+          <label>Row (1–8) <input id="lf-y" type="number" min="1" max="8" step="1" /></label>
+          <label>Width (columns) <input id="lf-w" type="number" min="1" max="12" step="1" /></label>
+          <label>Height (rows) <input id="lf-h" type="number" min="1" max="8" step="1" /></label>
+        </div>
+        <p id="lf-msg" class="msg"></p>
+      </div>
+      <div class="row dialog-actions"><button id="lf-apply" class="primary" type="button">Apply</button></div>
     </dialog>
 
     <dialog id="force-password-dialog" class="dialog">
       <div class="dialog-head"><h2>Choose your own password</h2></div>
-      <p class="muted small">This is the first start, so the logins have known passwords. Set your own before you use the shop.</p>
+      <p class="muted small">Set a new password to continue.</p>
       <form id="force-password-form" class="form">
+        <label>Username <input name="username" autocomplete="username" required /></label>
         <label>Current password <input name="current_password" type="password" autocomplete="current-password" required /></label>
         <label>New password <input name="password" type="password" autocomplete="new-password" required /></label>
         <label>Repeat the new password <input name="repeat" type="password" autocomplete="new-password" required /></label>
@@ -626,13 +848,39 @@
       <p id="force-password-msg" class="msg error"></p>
     </dialog>
 
+    <dialog id="tenant-dialog" class="dialog dialog-wide">
+      <div class="dialog-head"><h2 id="tenant-dialog-title">Tenant</h2><button class="dialog-x" type="button" data-close="tenant-dialog">×</button></div>
+      <div id="tenant-edit-panel"></div>
+    </dialog>
+
+    <dialog id="stock-view-dialog" class="dialog dialog-wide">
+      <div class="dialog-head"><h2 id="stock-view-title">Stock</h2><button class="dialog-x" type="button" data-close="stock-view-dialog">×</button></div>
+      <div id="stock-view-body"></div>
+      <p id="stock-view-msg" class="msg error"></p>
+      <div class="row dialog-actions wrap">
+        <button id="stock-view-return" class="ghost danger-text hidden" type="button">Return to supplier</button>
+        <button id="stock-view-edit" class="ghost icon-btn hidden" type="button" title="Edit stock" aria-label="Edit stock"><span class="btn-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/></svg></span><span class="btn-label">Edit stock</span></button>
+        <button id="stock-view-close" class="primary" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <dialog id="stock-edit-dialog" class="dialog dialog-wide">
+      <div class="dialog-head"><h2>Edit stock</h2><button class="dialog-x" type="button" data-close="stock-edit-dialog">×</button></div>
+      <div id="stock-edit-body"></div>
+      <p id="stock-edit-msg" class="msg error"></p>
+      <div class="row dialog-actions">
+        <button id="stock-edit-cancel" class="ghost" type="button">Cancel</button>
+        <button id="stock-edit-save" class="primary" type="button">Save stock</button>
+      </div>
+    </dialog>
+
     <dialog id="ask-dialog" class="dialog">
       <div class="dialog-head"><h2 id="ask-title">Confirm</h2><button class="dialog-x" type="button" id="ask-x">×</button></div>
       <div id="ask-body"></div>
       <p id="ask-msg" class="msg error"></p>
       <div class="row dialog-actions">
-        <button id="ask-cancel" class="ghost" type="button">Cancel</button>
-        <button id="ask-ok" class="primary" type="button">OK</button>
+        <button id="ask-cancel" class="ghost" type="button" data-testid="ask-cancel">Cancel</button>
+        <button id="ask-ok" class="primary" type="button" data-testid="ask-ok">OK</button>
       </div>
     </dialog>
 
@@ -641,7 +889,7 @@
       <div id="result-body"></div>
       <div class="row dialog-actions">
         <button id="result-print" class="ghost" type="button">Print receipt</button>
-        <button id="result-close" class="primary" type="button">Done</button>
+        <button id="result-close" class="primary" type="button" data-testid="result-close">Done</button>
       </div>
     </dialog>
 

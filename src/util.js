@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// The till code for the request that is running now (from the x-till header).
+export const tillStore = new AsyncLocalStorage();
 
 export function newId(prefix = 'id') {
   return prefix + '_' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');

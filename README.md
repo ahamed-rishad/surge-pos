@@ -4,32 +4,42 @@ A local-first point of sale and stock suite for a small shop. It runs on one
 Windows PC with no internet, keeps every record in one SQLite file, and opens in
 any browser. No npm packages, no build step, no cloud account.
 
-Current version: **0.8**. See [CHANGELOG.md](CHANGELOG.md) for what each release
-changed and [docs/04-roadmap.md](docs/04-roadmap.md) for what comes next.
+Current version: **1.5.0**. See [CHANGELOG.md](CHANGELOG.md) for what each release
+changed.
 
 ## What it does
 
 | App | What it does |
 | --- | --- |
-| **Sell** | Scan or type an item code, take cash and card on one bill, hold bills, returns, exchanges with a refund, vouchers, loyalty credits, void, 60 mm receipt |
-| **Inventory** | Item types with size sets, products, stock received as shipments, stock adjustments with a reason, CSV import, opening stock |
-| **Labels** | Label sheet from a CSV or the stock list, paper size, columns, margins, Code 39 barcode, print preview |
-| **Reports** | Day report, stock report, custom reports for a date range, audit log |
-| **Shop settings** | Business details, discounts, loyalty, receipt footer, cost cipher, users, approval codes, item types, backups |
-| **Platform** | Super admin console: tenants, apps per tenant, custom fields, shop users, data control |
+| **Sell** | Scan or type an item code, take cash and card on one bill, hold bills, returns and exchanges with resellable or damaged stock, stacked vouchers, one loyalty code per bill, refunds on a bill below zero with approval, void, customer phone on a bill, recent bill lists with search, type, date and sort, duplicate bill and voucher copies, 60 mm receipt, direct ESC/POS printing |
+| **Inventory** | Item types with size sets, products, stock received as shipments, stock view with return to supplier, stock adjustments with a reason, stocktake sessions with counted pieces and differences, quarantine bucket for damaged returns, CSV import, opening stock |
+| **Labels** | Label sheet from a CSV or the stock list, saved paper and grid layout designer with up to five layouts, per-field size, font and alignment, Code 39 barcode, preview window |
+| **Reports** | Day report with payments by user, stock report, stock watch (low stock and slow stock), custom reports for a date range, audit log, customers with loyalty history, day close with open and reopen control |
+| **Shop settings** | Business details, marked price markup %, discounts, loyalty, receipt builder and printer, cost cipher, users, approval codes, item types, backups, tills |
+| **Platform** | Super admin console: overview, tenants (general settings, features, custom fields, users and roles, suspend), roles and permissions, data control for the picked tenant |
+
+The owner makes the item types. A new shop starts with none. The business name,
+address and phone start from the platform tenant record. Default discount and loyalty
+are empty until the owner sets them.
 
 Every sale moves stock, because stock is a ledger: each receive, sale, return,
 adjustment and void is a row, and the quantity on hand is the sum of those rows.
 That is why two tills can sell the same size offline and the stock still adds up.
 
-Returns and void use a 6 digit approval code from a standard authenticator app
-(TOTP). The owner never needs a code. A manager uses their own code. A cashier
-needs the code of the owner or a manager. One code works one time.
+Returns, refunds, voids and opening a closed day use a 6 digit approval code from
+a standard authenticator app (TOTP). The owner never needs a code. A manager uses
+their own code. A cashier needs the code of the owner or a manager. One code works
+one time.
+
+Day close is on for every shop. The shop closes the day with a cash count and can
+open it again when it sells later. While the day is closed the till cannot sell
+until someone opens the day.
 
 The shop data is protected in three ways:
 
-- **Daily backup** by the app itself, with a **Backups** screen to make a copy
-  on demand and to restore one while the app runs.
+- **Automatic backup** by the app itself, one copy a day or one an hour, with an
+  extra copy folder (USB drive or network folder) and a **Backups** screen to make,
+  copy and restore a backup while the app runs.
 - **Password change at first start.** The known first passwords work one time
   only; each user must choose their own before the shop opens.
 - **Data control.** The super admin can delete one bill, one stock, or whole
@@ -38,10 +48,14 @@ The shop data is protected in three ways:
 ## Requirements
 
 - Windows 10 or 11 with [Node.js](https://nodejs.org) 22 or newer (24 is best).
-  Install it once. No internet is needed after that.
+  Install it once. No internet is needed after that. On a new PC, copy or clone
+  the project folder, install Node, and start the app: the data folder, database
+  and first logins are made on the first start. No npm install, build step or
+  database setup is needed.
 - A browser: Chrome, Edge or Firefox.
 - Optional: a USB barcode scanner that types like a keyboard, and any printer for
-  labels or the 60 mm receipt.
+  labels or the 60 mm receipt. A thermal receipt printer can print direct with
+  ESC/POS over a network socket, a Windows printer queue or an `lp` queue.
 
 You do not need to install anything with npm. The app uses the SQLite driver that
 ships inside Node.
@@ -83,46 +97,35 @@ backups/             the daily and manual copies
   on the new PC.
 - `POS_DATA_DIR` moves the data folder, `POS_BACKUP_DIR` moves the backup folder,
   `PORT` changes the port (default 3001).
-- The app makes one backup a day by itself and keeps the newest 30. **Shop settings
-  → Backups** lists them and restores one. Copy that folder to a USB drive now and
-  then, because the copies sit on the same PC as the data.
+- The app makes a backup by itself (one a day or one an hour, set in **Shop settings
+  → Backups**) and keeps the newest 30. Set **Extra copy folder** there to copy each
+  backup to a USB drive or a network folder, or press **Copy latest now**. The
+  Backups screen lists them and restores one.
 
-## One PC, one shop
+## One shop, one or more tills
 
 This build runs one shop per PC. The shop in `data/pos.db` is tenant `T-0001`, and
-every shop user on the PC reads and writes that one file. The platform console can
-make more tenant records, but a tenant record alone does not give a new shop its own
-live data; that needs the hosted server (see below).
+every shop user reads and writes that one file.
+
+More than one PC can sell in the same shop. The main PC runs the app and holds the
+data. A second PC on the same shop network opens the app in its browser at the main
+PC's address, for example `http://192.168.1.20:3001`, and works on the same data at
+the same time. No sync or copy is needed. Each browser has its own till code (A, B,
+C and so on) in **Shop settings → Tills**; bill numbers start with the till code, so
+the owner can see which till made a sale. Keep the main PC switched on while another
+till sells.
 
 The owner of the PC is the super admin. The super admin login (`superadmin`) is the
 only login that sees the platform console. It cannot sell. It manages the tenant
 record, the apps, the shop users and the data control.
 
-## The hosted plan
-
-The data model is ready for a hosted version:
-
-1. **Append-only facts.** Stock changes are rows, bills carry a device number, so a
-   sync cannot double count.
-2. **Operation log.** Every write also goes to `op_log` with an id, device, time and
-   payload. `GET /api/sync/pending` shows the queue to an Admin.
-3. **One database file.** The same schema can sit behind a hosted server, or move to
-   Postgres with the same tables.
-
-To finish it you need a hosted copy of `server.js`, HTTPS, one database per tenant,
-a push and pull endpoint that applies `op_log` rows once by `op_id`, and a service
-worker so the screens open offline. Details are in
-[docs/01-technical-guide.md](docs/01-technical-guide.md).
-
 ## Documents
 
 | File | For |
 | --- | --- |
-| [docs/01-technical-guide.md](docs/01-technical-guide.md) | Install, share the app on a USB stick, update it, the API, the data model, backups, troubleshooting |
-| [docs/02-owner-guide.md](docs/02-owner-guide.md) | The shop owner and staff: selling, returns, stock, labels, reports, settings, the daily routine |
-| [docs/03-test-cases.md](docs/03-test-cases.md) | Technical checks and user acceptance tests, with expected results |
-| [docs/04-roadmap.md](docs/04-roadmap.md) | The next features, in order, with what each one needs |
+| [docs/02-owner-guide.md](docs/02-owner-guide.md) | The shop owner and staff: selling, returns, stock, labels, reports, settings, tills, the daily routine |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
+| [LICENSE](LICENSE) | The license for this software |
 
 ## Project layout
 
@@ -132,15 +135,20 @@ src/api.js           shop API (inventory, selling, returns, reports, users, sett
 src/platform.js      platform API (tenants, apps, custom fields, data control)
 src/db.js            schema, seed data, settings, stock ledger, operation log
 src/util.js          ids, password hashing, money, cost code, TOTP, CSV
+src/permissions.js   the permission list and the three built-in roles
 src/backup.js        daily backup, manual backup, live restore
+src/printer.js       ESC/POS receipt builder and printer transport
 public/index.html    the rail, the work column and the detail column
 public/app.js        the screen logic for every app
 public/style.css     the look of the app
 public/receipt.html  printable 60 mm receipt
 public/receipt.js    receipt and voucher print page
+docs/02-owner-guide.md  the shop owner guide
 scripts/smoke.js     end-to-end test of the main flow
+scripts/ui-test.mjs  browser regression test (needs Playwright)
 scripts/fresh.js     start a new empty shop
 scripts/consolidate-stock.js  one time opening stock
+scripts/win-raw-print.ps1  raw print helper for Windows printer queues
 start-windows.bat    double-click launcher
 ```
 
@@ -152,12 +160,20 @@ npm run smoke
 
 It starts its own server on port 3411 with a throwaway data folder, so the shop data
 is never touched. It checks the first password change, the backup, logins, items,
-stocks, bills, returns, the refund, approval codes, reports, platform tenants, custom
-fields, the data control and a restore. It prints `All checks passed.` or a list of
-failures.
+stocks, bills, stacked vouchers and change vouchers, returns with conditions,
+exchanges, refunds with approval, duplicate vouchers, bill search, approval codes,
+reports including by-user and stock watch, stocktake, backup mode and extra copy,
+platform tenants, custom fields, tenant suspend and the role change, customers,
+day close and reopen, till codes, supplier credits, direct printing to a local fake
+printer, the data control and a restore, plus the v1.5 layaway, tab order, phone
+search, damaged stock and drill-down flows. It prints `All checks passed.`
+or a list of failures.
+
+Browser checks: `npm run ui:test` (requires Playwright; run `npm install -D playwright` and `npx playwright install chromium` first).
 
 ## License
 
-You may use, copy, change and share this code, including in a shop you run for
-someone else. Keep this notice with the copies you pass on. The shop data in
-`data/` and `backups/` is not part of the code and is not covered by this notice.
+See [LICENSE](LICENSE). You may use, copy, change and share this code, including in
+a shop you run for someone else. Keep the license notice with the copies you pass
+on. The shop data in `data/` and `backups/` is not part of the code and is not
+covered by the license.

@@ -1,6 +1,8 @@
 // Platform console: the super admin makes and controls tenant instances.
-import { db, tx, getSetting, setSetting, audit, tenantApps, setTenantApps, tenantFields } from './db.js';
-import { hashPin, newId, nowIso, randomCode, verifyPin } from './util.js';
+import { db, tx, getSetting, setSetting, audit, tenantApps, setTenantApps, tenantFields, listRoles, roleCan, roleName, stockOnHand } from './db.js';
+import { PERMISSIONS, cleanPermissions } from './permissions.js';
+import { hashPin, newId, nowIso, randomCode, randomSecret, verifyPin } from './util.js';
+import { backupInfo, makeBackup } from './backup.js';
 
 const APP_CATALOG = [
   {
@@ -163,6 +165,10 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     }
     const password = String(body.password ?? body.pin ?? '').trim();
     if (password.length < 4) fail(400, 'The new password needs 4 or more characters.');
+    // On the first start the user types the login name again, so the right login is changed.
+    if (me.must_change_pin && String(body.username ?? '').trim().toLowerCase() !== String(me.username).toLowerCase()) {
+      fail(400, 'Type your username to confirm this is your login.');
+    }
     if (me.must_change_pin && password === String(body.current_password ?? body.current_pin ?? '').trim()) {
       fail(400, 'Choose a password that is not the default one.');
     }
@@ -179,7 +185,149 @@ export async function handlePlatform(req, res, url, body, platformUser) {
   if (path === '/shop-users' && method === 'GET') {
     return db
       .prepare('SELECT id, username, name, role, active, totp_secret IS NOT NULL AS has_totp FROM users ORDER BY role, name')
-      .all();
+      .all()
+      .map((u) => ({
+        ...u,
+        role_name: roleName(u.role),
+        can_approve: roleCan(u.role, 'approvals.give') || roleCan(u.role, 'approvals.bypass'),
+      }));
+  }
+
+  /* ------------- roles (super admin sets what each role can do) ----------- */
+  if (path === '/roles' && method === 'GET') {
+    return { roles: listRoles(), permissions: PERMISSIONS };
+  }
+
+  if (path === '/roles' && method === 'POST') {
+    const name = String(body.name || '').trim().slice(0, 40);
+    if (!name) fail(400, 'A role name is needed.');
+    if (db.prepare('SELECT id FROM roles WHERE lower(name) = lower(?)').get(name)) fail(400, 'A role with that name exists.');
+    const id = 'role_' + randomCode(6, 'abcdefghijkmnpqrstuvwxyz23456789');
+    const permissions = cleanPermissions(body.permissions);
+    db.prepare('INSERT INTO roles (id, name, permissions, builtin, created_at, updated_at) VALUES (?,?,?,?,?,?)').run(
+      id,
+      name,
+      JSON.stringify(permissions),
+      0,
+      nowIso(),
+      nowIso()
+    );
+    audit(me, 'role_created', 'role', id, { name, permissions });
+    return { id, name, permissions, builtin: false };
+  }
+
+  if (parts[0] === 'roles' && parts[1] && parts.length === 2 && method === 'PATCH') {
+    const role = db.prepare('SELECT * FROM roles WHERE id = ?').get(parts[1]);
+    if (!role) fail(404, 'Role not found.');
+    const name = body.name !== undefined ? String(body.name).trim().slice(0, 40) : role.name;
+    if (!name) fail(400, 'A role name is needed.');
+    if (db.prepare('SELECT id FROM roles WHERE lower(name) = lower(?) AND id <> ?').get(name, role.id)) {
+      fail(400, 'A role with that name exists.');
+    }
+    const permissions = body.permissions !== undefined ? cleanPermissions(body.permissions) : JSON.parse(role.permissions || '[]');
+    db.prepare('UPDATE roles SET name = ?, permissions = ?, updated_at = ? WHERE id = ?').run(
+      name,
+      JSON.stringify(permissions),
+      nowIso(),
+      role.id
+    );
+    audit(me, 'role_changed', 'role', role.id, { name, permissions });
+    return { id: role.id, name, permissions, builtin: !!role.builtin };
+  }
+
+  if (parts[0] === 'roles' && parts[1] && parts.length === 2 && method === 'DELETE') {
+    const role = db.prepare('SELECT * FROM roles WHERE id = ?').get(parts[1]);
+    if (!role) fail(404, 'Role not found.');
+    if (role.builtin) fail(400, 'A built-in role cannot be removed.');
+    const used = Number(db.prepare('SELECT COUNT(*) AS c FROM users WHERE role = ?').get(role.id).c || 0);
+    if (used) fail(400, 'Users still have this role. Move them to another role first.');
+    db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
+    audit(me, 'role_deleted', 'role', role.id, { name: role.name });
+    return { ok: true };
+  }
+
+  // The super admin can add a shop user.
+  if (path === '/shop-users' && method === 'POST') {
+    const username = String(body.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,24}$/.test(username)) {
+      fail(400, 'A username needs 3 to 24 letters, numbers, dots, dashes or underscores.');
+    }
+    if (db.prepare('SELECT id FROM users WHERE username = ?').get(username)) fail(400, 'That username is taken.');
+    const password = String(body.password || '').trim();
+    if (password.length < 4) fail(400, 'The password needs 4 or more characters.');
+    const name = String(body.name || '').trim();
+    if (!name) fail(400, 'A name is needed.');
+    const role = listRoles().some((r) => r.id === body.role) ? body.role : 'cashier';
+    const id = newId('usr');
+    const needsKey = roleCan(role, 'approvals.give') || roleCan(role, 'approvals.bypass');
+    db.prepare(
+      'INSERT INTO users (id, username, name, role, pin_hash, totp_secret, active, created_at, updated_at) VALUES (?,?,?,?,?,?,1,?,?)'
+    ).run(id, username, name.slice(0, 80), role, hashPin(password), needsKey ? randomSecret() : null, nowIso(), nowIso());
+    audit(me, 'user_created', 'user', id, { username, role, by: 'platform' });
+    return { id, username, name, role, role_name: roleName(role), active: 1 };
+  }
+
+  // The super admin can move a shop user to another role. The change applies at once.
+  if (parts[0] === 'shop-users' && parts[1] && parts.length === 2 && method === 'PATCH') {
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    if (!target) fail(404, 'User not found.');
+    const role = String(body.role || '');
+    const roleRow = db.prepare('SELECT * FROM roles WHERE id = ?').get(role);
+    if (!roleRow) fail(400, 'Pick a known role.');
+    if (target.role !== role) {
+      const losesSettings = roleCan(target.role, 'settings.manage') && !roleCan(role, 'settings.manage');
+      if (losesSettings) {
+        const others = db
+          .prepare('SELECT role FROM users WHERE active = 1 AND id <> ?')
+          .all(target.id)
+          .filter((u) => roleCan(u.role, 'settings.manage')).length;
+        if (!others) fail(400, 'The shop needs at least one user who can manage shop settings.');
+      }
+      const needsKey = roleCan(role, 'approvals.give') || roleCan(role, 'approvals.bypass');
+      let secret = target.totp_secret || null;
+      if (needsKey && !secret) secret = randomSecret();
+      if (!needsKey) secret = null;
+      db.prepare('UPDATE users SET role = ?, totp_secret = ?, updated_at = ? WHERE id = ?').run(
+        role,
+        secret,
+        nowIso(),
+        target.id
+      );
+      audit(me, 'user_role_changed', 'user', target.id, {
+        username: target.username,
+        from: target.role,
+        to: role,
+        by: 'platform',
+      });
+    }
+    return {
+      id: target.id,
+      username: target.username,
+      name: target.name,
+      role,
+      role_name: roleRow.name,
+      active: target.active,
+      can_approve: roleCan(role, 'approvals.give') || roleCan(role, 'approvals.bypass'),
+    };
+  }
+
+  // The super admin can remove a shop user. The last user who can manage shop settings stays.
+  if (parts[0] === 'shop-users' && parts[1] && parts.length === 2 && method === 'DELETE') {
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(parts[1]);
+    if (!target) fail(404, 'User not found.');
+    if (roleCan(target.role, 'settings.manage')) {
+      const others = db
+        .prepare('SELECT role FROM users WHERE active = 1 AND id <> ?')
+        .all(target.id)
+        .filter((u) => roleCan(u.role, 'settings.manage')).length;
+      if (!others) fail(400, 'The shop needs at least one user who can manage shop settings.');
+    }
+    tx(() => {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+    });
+    audit(me, 'user_deleted', 'user', target.id, { username: target.username, by: 'platform' });
+    return { ok: true };
   }
 
   if (parts[0] === 'shop-users' && parts[1] && parts[2] === 'password' && method === 'POST') {
@@ -197,6 +345,17 @@ export async function handlePlatform(req, res, url, body, platformUser) {
 
   if (path === '/apps' && method === 'GET') {
     return APP_CATALOG;
+  }
+
+  // The super admin can make a backup before touching the data.
+  if (path === '/backups' && method === 'GET') {
+    return backupInfo();
+  }
+
+  if (path === '/backups/run' && method === 'POST') {
+    const backup = makeBackup('manual');
+    audit(me, 'backup_made', 'data', null, { file: backup.file, by: 'platform' });
+    return { backup, info: backupInfo() };
   }
 
   /* ------------------------------ tenants -------------------------------- */
@@ -237,6 +396,8 @@ export async function handlePlatform(req, res, url, body, platformUser) {
 
   if (parts[0] === 'tenants' && parts[1] && parts.length === 2 && method === 'PATCH') {
     const t = tenantRow(parts[1]);
+    const status = body.status !== undefined ? String(body.status || '').trim() : t.status;
+    if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended.');
     const next = {
       name: body.name !== undefined ? String(body.name).trim() || t.name : t.name,
       contact_name: body.contact_name !== undefined ? String(body.contact_name) : t.contact_name,
@@ -247,17 +408,21 @@ export async function handlePlatform(req, res, url, body, platformUser) {
       updated_at: nowIso(),
     };
     db.prepare(
-      'UPDATE tenants SET name = ?, contact_name = ?, contact_email = ?, contact_phone = ?, notes = ?, settings = ?, updated_at = ? WHERE id = ?'
+      'UPDATE tenants SET name = ?, contact_name = ?, contact_email = ?, contact_phone = ?, notes = ?, status = ?, settings = ?, updated_at = ? WHERE id = ?'
     ).run(
       next.name,
       next.contact_name,
       next.contact_email,
       next.contact_phone,
       next.notes,
+      status,
       next.settings,
       next.updated_at,
       t.id
     );
+    if (status !== t.status) {
+      audit(me, status === 'suspended' ? 'tenant_suspended' : 'tenant_activated', 'tenant', t.id, { name: t.name });
+    }
     return tenantView(tenantRow(t.id));
   }
 
@@ -266,6 +431,9 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     const status = String(body.status || '').trim();
     if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended.');
     db.prepare('UPDATE tenants SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), t.id);
+    if (status !== t.status) {
+      audit(me, status === 'suspended' ? 'tenant_suspended' : 'tenant_activated', 'tenant', t.id, { name: t.name });
+    }
     return tenantView(tenantRow(t.id));
   }
 
@@ -361,9 +529,19 @@ export async function handlePlatform(req, res, url, body, platformUser) {
   }
 
   /* ---------------------------- data control ------------------------------ */
-  // The super admin sees what is on this PC and can delete records.
+  // Data control works on one tenant at a time. On this PC only the local tenant
+  // (the shop in data/pos.db) has live records. A tenant id from the screen names it.
+
+  function dataTenant(id) {
+    const local = getSetting('tenant_id');
+    if (id && String(id) !== String(local)) fail(404, 'This tenant has no live data on this PC.');
+    const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(local);
+    if (!t) fail(404, 'The local tenant is missing.');
+    return t;
+  }
 
   if (path === '/data' && method === 'GET') {
+    dataTenant(url.searchParams.get('tenant_id'));
     const n = (sql) => Number(db.prepare(sql).get().c || 0);
     const counts = {
       bills: n('SELECT COUNT(*) AS c FROM bills'),
@@ -375,8 +553,12 @@ export async function handlePlatform(req, res, url, body, platformUser) {
       products: n('SELECT COUNT(*) AS c FROM products'),
       skus: n('SELECT COUNT(*) AS c FROM skus'),
       stocks: n('SELECT COUNT(*) AS c FROM stocks'),
-      pieces: Number(db.prepare('SELECT COALESCE(SUM(qty),0) AS c FROM stock_moves').get().c || 0),
+      pieces: db.prepare('SELECT id FROM skus').all().reduce((sum, r) => sum + stockOnHand(r.id), 0),
       users: n('SELECT COUNT(*) AS c FROM users'),
+      customers: n('SELECT COUNT(*) AS c FROM customers'),
+      credits: n('SELECT COUNT(*) AS c FROM supplier_credits'),
+      day_closes: n('SELECT COUNT(*) AS c FROM day_sessions WHERE closed_at IS NOT NULL'),
+      stocktakes: n('SELECT COUNT(*) AS c FROM stocktakes'),
       approvals: n('SELECT COUNT(*) AS c FROM approvals'),
       audit: n('SELECT COUNT(*) AS c FROM audit_log'),
       item_types: n('SELECT COUNT(*) AS c FROM item_types'),
@@ -386,7 +568,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
       .all();
     const stocks = db
       .prepare(
-        `SELECT s.id, s.number, s.pieces, s.source, s.created_at,
+        `SELECT s.id, s.number, s.name, s.pieces, s.source, s.created_at,
            (SELECT COUNT(*) FROM products p WHERE p.stock_id = s.id) AS items
            FROM stocks s ORDER BY s.created_at DESC LIMIT 20`
       )
@@ -428,6 +610,8 @@ export async function handlePlatform(req, res, url, body, platformUser) {
     db.exec('DELETE FROM stock_moves WHERE sku_id NOT IN (SELECT id FROM skus)');
     db.exec('DELETE FROM skus WHERE product_id NOT IN (SELECT id FROM products)');
     db.exec('DELETE FROM products WHERE stock_id IS NOT NULL AND stock_id NOT IN (SELECT id FROM stocks)');
+    db.exec('DELETE FROM supplier_credits WHERE stock_id NOT IN (SELECT id FROM stocks)');
+    db.exec('UPDATE bills SET customer_id = NULL WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT id FROM customers)');
   }
 
   // The sync queue must match the records. A queue row for a deleted record would bring it back.
@@ -455,6 +639,16 @@ export async function handlePlatform(req, res, url, body, platformUser) {
       `UPDATE loyalty_credits SET status = 'issued', redeemed_bill_id = NULL, redeemed_at = NULL
         WHERE redeemed_bill_id IN (${marks}) AND bill_id NOT IN (${marks})`
     ).run(...ids, ...ids);
+    // Return lines on a deleted bill free the returned quantity on a parent bill that stays.
+    for (const id of ids) {
+      for (const l of db.prepare("SELECT source_line_id, qty FROM bill_lines WHERE bill_id = ? AND kind = 'return'").all(id)) {
+        if (!l.source_line_id) continue;
+        const src = db.prepare('SELECT id, bill_id FROM bill_lines WHERE id = ?').get(l.source_line_id);
+        if (src && !ids.includes(src.bill_id)) {
+          db.prepare('UPDATE bill_lines SET returned_qty = MAX(0, returned_qty - ?) WHERE id = ?').run(l.qty, src.id);
+        }
+      }
+    }
     for (const id of ids) db.prepare('DELETE FROM bills WHERE id = ?').run(id);
     purgeLoose();
     purgeOrphanOps();
@@ -462,6 +656,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
 
   // Clear chosen groups of records. The login users, shop settings and item types stay.
   if (path === '/data/reset' && method === 'POST') {
+    dataTenant(body.tenant_id);
     if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') fail(400, 'Type DELETE in the box to confirm.');
     const scopes = Array.isArray(body.scopes) ? body.scopes.map((s) => String(s)) : [];
     if (!scopes.length) fail(400, 'Choose what to delete.');
@@ -476,6 +671,9 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         deleteBills(db.prepare('SELECT * FROM bills').all());
         db.exec('DELETE FROM vouchers');
         db.exec('DELETE FROM loyalty_credits');
+        db.exec('DELETE FROM customers');
+        db.exec('DELETE FROM day_closes');
+        db.exec('DELETE FROM day_sessions');
         setSetting('bill_counter', '0');
         cleared.push('sales');
       }
@@ -484,7 +682,13 @@ export async function handlePlatform(req, res, url, body, platformUser) {
         db.exec('DELETE FROM skus');
         db.exec('DELETE FROM products');
         db.exec('DELETE FROM stocks');
+        db.exec('DELETE FROM supplier_credits');
         db.exec('DELETE FROM goods_receipts');
+        db.exec('DELETE FROM stocktake_lines');
+        db.exec('DELETE FROM stocktakes');
+        setSetting('stocktake_counter', '0');
+        // Item types go with the stock: a fresh shop starts with no types.
+        db.exec('DELETE FROM item_types');
         purgeOrphanOps();
         setSetting('stock_counter', '0');
         setSetting('sku_counter', '100000');
@@ -508,6 +712,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
 
   // Delete one bill with its lines, payments, stock moves and its returns or exchanges.
   if (parts[0] === 'data' && parts[1] === 'bills' && parts[2] && method === 'DELETE') {
+    dataTenant(url.searchParams.get('tenant_id'));
     const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(parts[2]);
     if (!bill) fail(404, 'Bill not found.');
     const list = billSet(bill.id);
@@ -527,6 +732,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
   }
 
   if (parts[0] === 'data' && parts[1] === 'stocks' && parts[2] && method === 'DELETE') {
+    dataTenant(url.searchParams.get('tenant_id'));
     const stock = db.prepare('SELECT * FROM stocks WHERE id = ?').get(parts[2]);
     if (!stock) fail(404, 'Stock not found.');
     const products = db.prepare('SELECT id FROM products WHERE stock_id = ?').all(stock.id);
@@ -555,6 +761,7 @@ export async function handlePlatform(req, res, url, body, platformUser) {
   }
 
   if (parts[0] === 'data' && parts[1] === 'products' && parts[2] && method === 'DELETE') {
+    dataTenant(url.searchParams.get('tenant_id'));
     const product = db.prepare('SELECT * FROM products WHERE id = ?').get(parts[2]);
     if (!product) fail(404, 'Item not found.');
     const skus = db.prepare('SELECT id FROM skus WHERE product_id = ?').all(product.id);

@@ -1,159 +1,150 @@
 # Surge POS — roadmap
 
-Ideas for the next releases, in the order I would build them. Nothing here is
-promised. Each item says what it needs and why it helps.
+Ideas for the next releases, in rough order. Nothing here is promised. Each item
+says what it needs and why it helps.
 
-Done in 0.8: automatic daily backups with a restore screen, and the forced password
-change at the first start. Move them to the bottom of the list if you keep score.
+Done so far: 0.8 automatic daily backups and the forced first password change; 0.9
+item 7 (label designer) and item 16 (Sell keyboard shortcuts); 1.0 configurable
+roles and permissions, a new voucher for the rest of an overpay, the grid label
+layout designer, receipt builder fields and discount percent, shortcut hints; 1.1
+item 1 (day close), item 6 (direct ESC/POS printing), item 8 (purchase returns and
+supplier credit) and item 9 (customer records and loyalty history); 1.3 item 13 (a
+second till on the shop network) plus day close open/reopen, sale refunds and dark
+mode; 1.4 item 2 (stocktake), item 5 (day report by user), item 10 (hourly backups
+and extra copy folder), item 15 (low and slow stock list), the final voucher and
+loyalty stacking rules, cumulative returns with net paid value and quarantine, and
+the recent-bill lists with search; 1.5 item 1 (day report net pieces and returns),
+item 5 (layaway and partial payments), item 7 (find a bill by customer phone),
+item 10 (browser regression tests), movable owner-only tabs, a damaged-stock
+column, stocktake filters and drill-down bill views.
 
 ---
 
-## 1. Day close and cash reconciliation
+## Dropped from the roadmap
 
-**What:** a small screen at the end of the day. The cashier types the counted cash in
-the drawer. The app shows the expected cash from the day report (sales, card, refunds,
-vouchers) and the difference. The owner adds a note and closes the day.
+These old items were reviewed and rejected. They are not planned.
 
-**Needs:** one table `day_closes` (date, counted cash, expected cash, note, user, time)
-and the existing day report numbers.
+- **Old 3 — Goods receipt list:** unnecessary; the stock view and CSV already cover
+  the check.
+- **Old 4 — Force a new password from the super admin:** redundant; users change
+  their own password and the owner can reset one.
+- **Old 11 — Encrypted backup file:** not serious enough for the added recovery risk.
+- **Old 14 — Reports export and monthly summary:** not serious enough now. Revisit
+  after UAT if shops ask for it.
 
-**Why:** it catches a short drawer on the same day, and it gives the owner a clean
-"the day is closed" mark.
+---
 
-## 2. Stocktake sessions
+## Ranked next priorities (suggested, not started)
 
-**What:** start a stocktake for a stock or the whole shop. The staff scan or type each
-size and enter the counted pieces. The app shows the difference and books an
-adjustment move with the reason "stocktake".
+These are ranked by value to a running shop against the cost to build. None of them
+has been started.
 
-**Needs:** a `stocktake` and `stocktake_lines` table, plus the existing stock adjust
-code path.
+### 1. Report corrections for exchange lines and net returns (fix) — done in 1.5
 
-**Why:** a paper stocktake is the slowest job in the shop today.
+**What:** count replacement lines from exchange receipts in the day report pieces,
+revenue and by-type totals, and show net returns (value returned less replacement
+sales) so the report matches the cash and the stock ledger.
 
-## 3. Goods receipt list
+**Needs:** the existing day report queries, plus small changes to the `bill_lines`
+joins and totals.
 
-**What:** a list of the received stocks (supplier, invoice number, date, pieces, value
-at cost), and a print for the supplier. Today a stock exists but there is no list.
+**Why:** today the day report counts only `bills.kind = 'sale'` for pieces and
+revenue, so an exchange replacement does not show as a sale and a return credit can
+look like a loss. Owners will trust the report only if it adds up.
 
-**Needs:** the `stocks` and `goods_receipts` tables that are already there, plus one
-screen and a CSV export.
+### 2. Offline-first second till and hosted sync (old item 12)
 
-**Why:** the owner can check an invoice against what was entered.
+**What:** phase 1, a hosted server with one database per shop and HTTPS; phase 2, a
+second till that can sell while the main PC or the network is down and syncs when it
+reconnects.
 
-## 4. Force a new password from the super admin
+**Needs:** a tenant id on every request, an HTTPS host, an `op_log` push/pull
+endpoint with conflict checks, and a service worker queue.
 
-**What:** the super admin presses "Ask for a new password" on a shop user. The user
-must set a new one at the next login. The `must_change_pin` column is already there.
+**Why:** the second till is only a browser on the main PC today. If the main PC or
+the Wi-Fi drops, the second counter stops selling. This is the largest remaining
+business risk and the largest job.
 
-**Needs:** one small API route and a button.
+### 3. Profit, discount and stock-value report
 
-**Why:** a lost or shared password is fixed without handing out a new one by phone.
+**What:** a date-range report showing revenue, cost of goods sold, gross margin,
+discounts given and stock value at cost and marked price, with totals per item type.
 
-## 5. Card in the day report as a separate total by payment type
+**Needs:** the cost snapshot already kept on `bill_lines`, `products.cost`, the
+existing stock value query and the custom report tables.
 
-**What:** the day report already splits cash and card. Add a small table by user, so
-the owner sees who took what.
+**Why:** the owner sees sales and pieces today but not margin or where discounts are
+eating profit. The data is already stored, so the cost is mostly a report screen.
 
-**Needs:** `payments` joined to `bills.closed_by`.
+### 4. Cashier shift and drawer handover
 
-**Why:** a shop with two cashiers needs it for the drawer check.
+**What:** open and close a cashier shift per user: starting float, expected cash from
+that user's bills, counted cash, difference and a handover slip.
 
-## 6. Direct printing to a thermal printer (ESC/POS)
+**Needs:** a `shifts` table and the `payments` → `bills.closed_by` join added in 1.4
+for the by-user table.
 
-**What:** print the receipt straight to the printer, without the browser print box.
+**Why:** two cashiers sharing one drawer cannot prove who is short. The day close
+covers the whole day, not one shift.
 
-**Needs:** a small local print helper or a Node driver. The browser cannot reach a
-serial or USB printer on its own.
+### 5. Layaway and partial payments — done in 1.5
 
-**Why:** one click less for every bill, and the receipt paper feeds itself.
+**What:** take a deposit on a bill, keep the pieces reserved, and collect the balance
+later. Show the balance due on the held bill and in a small list of open layaways.
 
-## 7. Label designer
+**Needs:** a deposit payment path on an open bill, a balance field on bills, and a
+rule for releasing reserved stock when the layaway expires or is cancelled.
 
-**What:** drag the fields on the label, save up to five label layouts, and pick one per
-print.
+**Why:** clothing shops often hold a piece with a deposit. Held bills exist but do
+not take money, so staff use paper today.
 
-**Needs:** a layout JSON per tenant, and the current label renderer extended.
+### 6. Printable day-close slip
 
-**Why:** every shop wants a different label, and today the layout is fixed.
+**What:** print a short Z report at day close: date, user, cash and card totals,
+refunds, vouchers issued and redeemed, counted cash and difference.
 
-## 8. Purchase returns and supplier credit
+**Needs:** the existing day-close figures and the ESC/POS receipt builder.
 
-**What:** send pieces back to the supplier and keep the cost right.
+**Why:** the owner signs the drawer count at the end of the day and keeps the paper
+with the cash. It is a small job on top of 1.3 day close.
 
-**Needs:** a stock move kind `purchase_return` and a supplier credit note.
+### 7. Find a bill by customer phone in Returns and Exchanges — done in 1.5
 
-**Why:** a wrong size or a fault in a delivery is common.
+**What:** add the customer phone to the recent-bill search in Returns and Exchanges
+and show a customer's bills to pick the right receipt.
 
-## 9. Customer records and loyalty history
+**Needs:** the `customers` table and `bills.customer_id` already exist; the search
+route needs a join.
 
-**What:** a phone number on a bill, a list of past bills for that customer, and the
-loyalty credit history in one place. Today a credit is a code on a paper receipt.
+**Why:** when the paper receipt is lost, the bill number is hard to find. The phone
+is already on many bills, and the rule still requires a real original bill.
 
-**Needs:** a `customers` table and a `customer_id` on `bills`.
+### 8. Bulk price and markup update
 
-**Why:** a lost receipt means a lost credit today.
+**What:** pick an item type or stock and raise or lower marked prices by a percent or
+amount in one step, with a preview before saving.
 
-## 10. Hourly backups and an off-PC copy
+**Needs:** one bulk update route and a preview table.
 
-**What:** a choice of one copy a day or one an hour, and a "copy to this folder" that
-points at a USB drive or a network folder.
+**Why:** a price change across many sizes means editing items one by one, which is
+slow and easy to get wrong.
 
-**Needs:** the backup module already in `src/backup.js`, one setting and one folder
-picker.
+### 9. Digital receipt and voucher by WhatsApp or SMS (optional internet)
 
-**Why:** a day of work is the most the shop can lose today.
+**What:** send the receipt link or voucher code to the phone saved on the bill.
 
-## 11. Encrypted backup file
+**Needs:** an internet connection, an opt-in setting and a messaging provider.
 
-**What:** an option to lock a backup with a password, for the copies that leave the PC.
+**Why:** paper vouchers get lost and cause disputes. This waits until a shop asks for
+it because the app is designed to run without internet.
 
-**Needs:** `node:crypto` (already used) and a small file header. Nothing else.
+### 10. Browser regression tests for the counter flow — done in 1.5
 
-**Why:** a USB stick with the whole shop on it should not open in any SQLite viewer.
+**What:** scripted browser checks for login, sale, cash/card, voucher stack, return,
+exchange cases A/B/C, stocktake and day close.
 
-## 12. Hosted server with one database per tenant
+**Needs:** Playwright or a similar local runner, plus stable test ids on the main
+controls.
 
-**What:** phase 2. One hosted copy of the server, a login per shop, and one database
-file per tenant. The platform console makes, suspends and opens a shop from any PC.
-
-**Needs:** HTTPS, a tenant id on every request (the `tenant_id` setting is the start),
-a sync endpoint that replays `op_log` by `op_id`, and a service worker for offline
-use.
-
-**Why:** it turns this single-PC app into the shared platform it was designed for.
-
-## 13. Sync between two tills
-
-**What:** two PCs in one shop, each with its own `device_code`, that push and pull
-`op_log` rows.
-
-**Needs:** the hosted server above, or a folder both PCs can see.
-
-**Why:** a second counter during a sale day.
-
-## 14. Reports: export and a monthly summary
-
-**What:** CSV and PDF export for every report, and a one page monthly summary for the
-owner.
-
-**Needs:** the report queries that already exist, plus `csvEscape` in `src/util.js`.
-
-**Why:** the owner wants the month on paper, not the screen.
-
-## 15. Low stock and slow stock list
-
-**What:** one list of items under the low stock limit, and one list of items with no
-sale in 60 days.
-
-**Needs:** the `low_stock` setting (already there) and a date filter on `bill_lines`.
-
-**Why:** cash sits in the wrong sizes.
-
-## 16. Keyboard shortcuts for the Sell screen
-
-**What:** F2 to search, F4 to hold, F9 to take payment, Esc to clear.
-
-**Needs:** one key handler in `public/app.js`.
-
-**Why:** a busy counter is faster on keys than on a mouse.
+**Why:** `public/app.js` is one large module and API tests do not catch screen
+regressions. A short browser suite would protect each release before UAT.
